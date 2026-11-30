@@ -343,7 +343,7 @@ do true -> isArm;
          heapTop: (#exit 29 #);
          lr: (#exit 30 #);
          refRtnBusy: @Boolean;
-         vRegNo,rRegNo: @integer;
+         vRegNo,rRegNo,fRegNo: @integer;
          init: (# do valueBase -> vRegNo; refBase -> rRegNo #);
          getV:
             (# rn: @integer
@@ -391,6 +391,20 @@ do true -> isArm;
                     '\n;!!!! ERROR:REFregister mismatch: '->out.puttext; rn->out.putint; ','->out.put; rRegNo->out.putint;
             if)if)#);
          shiftUpInx: @integer; (* perhaps just a hack *)
+         getF:
+            (# f: @integer
+            do fRegNo -> f; 
+               (if (fRegNo + 1 -> fRegNo) >= 31 then '!!!! ERROR:floating point register overflow' -> com if)
+            exit F
+            #);
+         freeF:
+            (# f: @integer
+            enter f
+            do (if f <> (fRegNo - 1 -> fRegNo) then 
+                   '!!!! ERROR: freeF: register mismatch'->com;
+                   0 -> fRegNo
+               if)
+            #);
          stat: 
             (# 
             do (if true then
@@ -407,6 +421,7 @@ do true -> isArm;
          vStack: [8] @integer; vTop: @integer;
          vKind: [8] @ integer; (* 0: const; 1: register *)
          rStack: [8] @integer; rTop: @integer;
+         fStack: [8] @integer; fTop: @integer;
          vPush: 
             (# v,t: @integer 
             enter(v,t) 
@@ -490,6 +505,24 @@ do true -> isArm;
                obj -> rstack[rtop - inx];
                0 -> reg.shiftUpInx
             #);
+         fpush:
+            (# f: @integer
+            enter f 
+            do (if (fTop + 1 -> fTop) > fStack.range then
+                   fStack.range -> fStack.extend
+               if);
+               f -> fStack[fTop]
+            #); 
+         fPop:
+            (# f: @integer 
+            do (if fTop > 0 then
+                   fStack[fTop] -> f; fTop - 1 -> fTop 
+               else
+                 'fStack:underflow:'->com;
+                 27 -> f
+               if) 
+            exit f
+            #);
          stat: 
             (#
             do 'vS[' -> out.puttext;
@@ -499,6 +532,8 @@ do true -> isArm;
                for);
                ']rS[' -> out.puttext;
                (for i: rTop repeat rStack[i] -> out.putint; (if i < rTop then ',' ->out.put if) for);
+               ']fS['->out.puttext;
+               (for i: fTop repeat fStack[i] -> out.putint; (if i < fTop then ',' ->out.put if) for);
                ']'->out.put
       #)#);
    isRegEmpty:
@@ -973,6 +1008,24 @@ deAllocParameters:
          // codes.idiv then '\n\t sdiv '-> out.puttext
         if);
      #);
+   emitFop:
+      (# op,f1,f2: @integer
+      enter op
+      do stacks.fPop -> f2; 
+         stacks.fPop -> f1; 
+         (if op 
+          // codes.fplus then
+             (f1,f1,f2) -> ins.fadd
+          // codes.fminus then
+             (f1,f1,f2) -> ins.fsub
+          // codes.fmult then
+             (f1,f1,f2) -> ins.fmul
+          // codes.fdiv then
+             (f1,f1,f2) -> ins.fdiv
+          if);
+          f2 -> reg.freeF;
+          f1 -> stacks.fPush
+      #);
    doBinOp:
       (# vl,op,vr: @integer
       enter(vl,op,vr)
@@ -1579,8 +1632,14 @@ do state.reg.getV -> r;
    if)
 #)
 ---pushFloatConst:descriptor---
-(#
-do 'pushFloatConst'->state.missing
+(# freg,r: @integer
+do 'pushFloatConst'->state.missing;
+    state.reg.getF -> fReg;
+    state.reg.getV -> r;
+   (X,fReg,r) -> state.ins.pushFloat; 
+   (fReg,r) -> state.ins.ldrFR;
+   r -> state.reg.freeV;
+   fReg -> state.stacks.fPush
 #)
 ---pushNone:descriptor---
 (# r: @integer
@@ -1620,6 +1679,13 @@ do state.stat;
    if);
    rrd -> state.stacks.rPush;
    state.stat
+#)
+---fpushg:descriptor---
+(# f,r: @integer
+do state.reg.getF -> f; state.stacks.rPop -> r;
+   (f,r,off) -> state.ins.ldrF;
+   r -> state.reg.freeR;
+   f -> state.stacks.fPush
 #)
 ---pushParam:doPart---
 do (if false then 
@@ -1677,6 +1743,15 @@ do state.stat;
        '\n; MISSING str because of x27 registers\n'->out.puttext
    if)
  #)
+ ---fstoreg:descriptor---
+ (# r,f: @integer
+ do state.stacks.rPop -> r;
+    state.stacks.fPop -> f;
+    (f,r,off) -> state.ins.strF;
+    f -> state.reg.freef;
+    r -> state.reg.freeR
+ #)
+
 ---rstore:descriptor---
 (* store in thisObj, which is not on rStack *)
 (# rs: @integer
@@ -1974,11 +2049,11 @@ do state.stat;
                // codes.nott then 'nott' -> emitOp
    // codes.req then (if true then 'eq' -> state.emitCmpOp else 'req' -> emitOp if)
    // codes.rne then (if true then 'ne' -> state.emitCmpOp else 'rne' -> emitOp if)
-               // codes.fplus then 'fplus' -> emitOp
-               // codes.fminus then 'fminus' -> emitOp
+   // codes.fplus then operator -> state.emitfOp
+   // codes.fminus then operator-> state.emitFop
                // codes.funaryminus then 'funaryminus' -> emitOp
-               // codes.fmult then 'fmult' -> emitOp
-               // codes.fdiv then 'fdiv' -> emitOp
+   // codes.fmult then operator -> state.emitFop
+   // codes.fdiv then operator -> state.emitFop
                // codes.feq then 'feq' -> emitOp
                // codes.flt then 'flt' -> emitOp 
                // codes.fle then 'fle' -> emitOp
