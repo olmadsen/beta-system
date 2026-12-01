@@ -403,6 +403,7 @@ do true -> isArm;
             do (if f <> (fRegNo - 1 -> fRegNo) then 
                    '!!!! ERROR: freeF: register mismatch'->com;
                    0 -> fRegNo
+
                if)
             #);
          stat: 
@@ -1024,7 +1025,8 @@ deAllocParameters:
              (f1,f1,f2) -> ins.fdiv
           if);
           f2 -> reg.freeF;
-          f1 -> stacks.fPush
+          f1 -> stacks.fPush;
+          stat
       #);
    doBinOp:
       (# vl,op,vr: @integer
@@ -1338,21 +1340,21 @@ deAllocParameters:
       do '\n.extern _puts' -> out.puttext;
          '\n.bss' -> out.puttext;
          '\n.align 3' -> out.puttext;
-
          '\nheap:' -> out.puttext;
          '\n.space 8 * 1014 *1024\n' -> out.puttext;
+         '\n.section __TEXT,__cstring' -> out.puttext;
+         '\n fmt:    .asciz " %f "' -> out.puttext;
 
          '\n.text' -> out.puttext;
          '\n.global _main\n.align 2' -> out.puttext;
          '\n_main:'->out.puttext;
          (sp,sp,16) -> ins.subI;
          (lr,sp,0) -> ins.strD;
-         '\n\t adrp    x29, heap@PAGE' -> out.puttext;       (* heapTop = x29 *)
-         '\n\t add     x29, x29,heap@PAGEOFF' -> out.puttext;
-         '\n\t bl _VM' -> out.puttext;
+         ('heap',reg.heapTop) -> ins.getAdr; (* heapTop = x29 *) 
+         '_VM' -> ins.blLab;
          (lr,sp,0) -> ins.ldrD;
          (sp,sp,16) -> ins.addI;
-         '\n\t ret\n' -> out.puttext;
+         ins.rtn;
       #);
    gen_putc:
       (#
@@ -1769,9 +1771,9 @@ do state.stat;
     state.stacks.fPop -> f;
     (f,r,off) -> state.ins.strF;
     f -> state.reg.freef;
-    r -> state.reg.freeR
+    r -> state.reg.freeR;
+    state.stat
  #)
-
 ---rstore:descriptor---
 (* store in thisObj, which is not on rStack *)
 (# rs: @integer
@@ -2019,7 +2021,7 @@ do 'invokeWithProxy'->state.missing
 do 'invokeExternal'->state.missing
 #)
 ---callPrim:descriptor---
-(# n,callee: @integer
+(# n,callee,r,fr: @integer
 do (if op
    // prim.put then 
       (if state.stacks.vTopKind = state.valueKind then
@@ -2035,6 +2037,18 @@ do (if op
       'attach'->state.missing
    // prim.asString then
       state.asString
+   // prim.printf_prim then
+      state.stacks.fPop -> fr;
+      'printf_prim : d' -> state.com(#do fr->out.putint #);
+      (* call should return status in d0 - shall be pushed - a vPop follows*)
+      state.reg.getV -> r;
+      ('fmt',r) -> state.ins.getAdr;
+      (state.sp,state.sp,16) -> state.ins.subI;
+      (fr,state.sp) -> state.ins.strFR;
+      '_printf' -> state.ins.blLab;
+      (state.sp,state.sp,16) -> state.ins.addI;
+      (r,state.regKind) -> state.stacks.vPush;
+      fr -> state.reg.freeF
    // prim.cmpAndSwap then
       'cmpAndSwap'->state.missing
    else
@@ -2084,6 +2098,20 @@ do state.stat;
    else
       operator -> out.putint;
    if)
+#)
+---I2F:descriptor---
+(# ir,fr: @integer
+do state.stacks.vPop -> ir; state.reg.getF -> fr;
+   (fr,ir) -> state.ins.I2F;
+   ir -> state.reg.freeV;
+   fr -> state.stacks.fPush
+#)
+---F2I:descriptor---
+(# ir,fr: @integer
+do state.stacks.fPop -> fr; state.reg.getV -> ir;
+   (ir,fr) -> state.ins.F2I;
+   fr -> state.reg.freeF;
+   (ir,state.regKind) -> state.stacks.vPush
 #)
 ---uminus:descriptor---
 (# r: @integer
