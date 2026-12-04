@@ -62,15 +62,29 @@ do true -> isArm;
           '\n\t ret' -> out.puttext;
       #);
    gen_qAllocTextObj:
-      (# S,Sx,L: ^Text; r,dst: @integer
+      (* allocate a TextObject (StringObj)
+       * It may be 
+       *  (1) receiver of a method: "Hello".print
+       *  (2) right side of assign:  S := "World"
+       *  (3) argument of a binary:  W + "How"
+       *  (3) argument of a method:  foo(e1,e2,"are you",e3)
+       *)
+      (# S,Sx,L: ^Text; r,dst: @integer; restoreOrigin: @boolean
       enter(S[],SX[])
       do '\n.section __DATA,__data\n' -> out.puttext;
          'STR' -> L[]; STR_lab + 1 -> STR_lab -> L.putint;
          L[] -> out.puttext; ':'-> out.put;
          S[] -> ins.asciz;
          'qAllocTextObj:'->com(#do objDescTables.StringId[]->out.puttext #);
+         (if stacks.empty then
+            'empty stacks' -> com(#do S[]->out.puttext #)
+          else
+            'non-empty stacks' -> com(#do S[]->out.puttext #);
+            true -> restoreOrigin
+         if);
          '\n.text' -> out.puttext;
-         (x0,Sx.length (*+ 3*)) -> ins.movI; (* probably no +3 here - added in qAllocIndexed *)
+         1 -> state.tmp.store; (*OBS! we use Object.descNo = 1 *)
+         (x0,Sx.length) -> ins.movI;
          (x2,1) -> ins.movI;   (* x2 is not alloacted here *)
          '_qAllocIndexed' -> ins.blLab;
          stat;
@@ -91,12 +105,23 @@ do true -> isArm;
               (x0, reg.refBase, i) -> ins.str
          for);
          (if true then
-            reg.refBase -> stacks.rPush;
+           (* reg.refBase -> stacks.rPush;*) 
+           true -> tmp.noDeAlloc; 
+           reg.refBase -> reg.freeR;
+           false -> tmp.noDealloc
          else
             (x0,reg.refBase) -> ins.movR; (* Temporary hack since pt only x0 works *)
             x0 -> stacks.rPush
          if);
+         tmp.restoreFromTmp;
+         reg.getR -> r;
+         'Get rReg for moving x15 = new StringObj -> x'->com(# do r -> out.putint; #);
+         stat;
+         (r,reg.refBase) -> ins.movR;
+         r -> stacks.rPush;
+         (if restoreOrigin then tmp.restoreOrigin; if);
          'end:gen_qAllocTextObj'->com;
+         tmp.display;
          stat
       #);
    asString:
@@ -423,6 +448,7 @@ do true -> isArm;
          vKind: [8] @ integer; (* 0: const; 1: register *)
          rStack: [8] @integer; rTop: @integer;
          fStack: [8] @integer; fTop: @integer;
+         empty: BooleanValue(#do (rTop = 0) and (vTop = 0) and (fTop = 0) -> value #);
          vPush: 
             (# v,t: @integer 
             enter(v,t) 
@@ -559,7 +585,7 @@ do true -> isArm;
                   (if rTmpOff > 0 then storeRtmp if);
                if);
                false -> noDeAlloc;
-               di -> newTmpRecord;
+               (if di > 0 then di -> newTmpRecord if);
                state.stat
             #); 
          getVtmp:
@@ -601,28 +627,30 @@ do true -> isArm;
             (# r: @integer
             do (if tmpTop > 0 then tmpTop - 1 -> tmpTop if); (* appears strange *)
                tmp.display;
+               stat;
                (if tmpTop > 0 then
                   'restoreFromTmp:vRegNo:'->com
                   (#do tmpStack[tmpTop].vRegNo ->out.putint;
                      ' rRegNo:'->out.puttext; tmpStack[tmpTop].rRegNo ->out.putint
                   #);
                   (if vTmpOff > 0 then 
-                  (for i: tmpStack[tmpTop].vRegNo repeat
-                     reg.getV -> r;
-                     (r,regKind) -> stacks.vPush;
-                     (r,reg.thisObj,nxtVtmp - 1 -> nxtVtmp) -> ins.ldr;
-                  for);
+                     (for i: tmpStack[tmpTop].vRegNo repeat
+                        reg.getV -> r;
+                        (r,regKind) -> stacks.vPush;
+                        (r,reg.thisObj,nxtVtmp - 1 -> nxtVtmp) -> ins.ldr;
+                     for);
                   if);
                   (if rTmpOff > 0 then 
-                  (for i: tmpStack[tmpTop].rRegNo repeat
-                     reg.getR -> r;
-                     r -> stacks.rPush;
-                     nxtRtmp - 1 -> nxtRtmp;
-                     (if (i > 1) then
-                        (r,reg.thisObj,nxtRtmp) -> ins.ldr;
-                     else
-                        nxtRtmp -> tmpStack[tmpTop].refBaseTmp
+                     (for i: tmpStack[tmpTop].rRegNo repeat
+                        reg.getR -> r;
+                        r -> stacks.rPush;
+                        nxtRtmp - 1 -> nxtRtmp;
+                        (if (i > 1) then
+                           (r,reg.thisObj,nxtRtmp) -> ins.ldr;
+                        else
+                           nxtRtmp -> tmpStack[tmpTop].refBaseTmp
                if)for)if);
+               'End restoreFromTmp'->com;
                tmp.display;
                stat
             if)#);
@@ -690,9 +718,11 @@ do true -> isArm;
             (# di: @integer
             enter di
             do (if (tmpTop + 1 -> tmpTop) > tmpStack.range then tmpStack.range -> tmpStack.extend if);
-               'newTmpRecord:'->com(#do di->out.putint; ' '->out.put; tmpTop -> out.putint #);
+               'newTmpRecord:'->com
+                   (#do di->out.putint; ' '->out.put; tmpTop -> out.putint; 
+                         (if objDescTables.ODTable[di].hasOrigin then 'hasOrigin'->out.puttext if)#);
                di -> tmpRecord -> tmpStack[tmpTop][];
-               (if objDescTables.ODTable[di].hasOrigin then
+               (if (di <> 1) and objDescTables.ODTable[di].hasOrigin then
                   1 -> tmpStack[tmpTop].refBaseTmp
             if)#);
          tmpRecord:
