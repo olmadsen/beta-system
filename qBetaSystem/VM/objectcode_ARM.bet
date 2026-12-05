@@ -77,9 +77,9 @@ do true -> isArm;
          S[] -> ins.asciz;
          'qAllocTextObj:'->com(#do objDescTables.StringId[]->out.puttext #);
          (if stacks.empty then
-            'empty stacks' -> com(#do S[]->out.puttext #)
+            'empty stacks' -> com; S[]->out.puttext; (* com:arg = S *)
           else
-            'non-empty stacks' -> com(#do S[]->out.puttext #);
+            'non-empty stacks' -> com; S[]->out.puttext;
             true -> restoreOrigin
          if);
          '\n.text' -> out.puttext;
@@ -281,9 +281,10 @@ do true -> isArm;
       exit T[]
       #);
    gen_allocTemplate:
-      (# descNo,vInxSize,rInxSize,objSize: @integer; isObj: @boolean; N: ^Text; 
-      enter(descNo,isObj,vInxSize,rInxSize,objSize)
-      do descs.OD[descNo].name[] -> mkODname -> N[];
+      (# descNo,vInxSize,rInxSize,objSize: @integer; isObj,isValueObj,isProxy: @boolean; N: ^Text; 
+      enter(descNo,isObj,vInxSize,rInxSize,objSize,isValueObj)
+      do descs.OD[descNo].name[] -> mkODname -> N[]; 
+         (if isproxy then '__proxy'->N.append if);
          '\n.globl _' -> out.puttext; N[] -> out.puttext;
          '\n_' -> out.puttext; N[] -> out.puttext; ':' -> out.put;
          (* allocate object on heap - missing check for out-of-memory 
@@ -301,6 +302,7 @@ do true -> isArm;
             '\n\t str     x28, [x29, #16]' -> out.puttext;
          if);
          '\n\t mov     x28, x29' -> out.puttext; 
+         (if isValueObj then 3 -> objSize if);
          '\n\t add     x29, x29, ' -> out.puttext; '#' -> out.puttext; (objSize + 1) * 8 + 24 -> out.putint;
       #);
    QallocIndexed:
@@ -443,7 +445,7 @@ do true -> isArm;
    valueKind: (# exit 0 #);
    regKind: (# exit 1 #);
    StackHandler:
-      (# init: (# do 0 -> vTop -> rTop #);
+      (# init: (# do 0 -> vTop -> rTop -> fTop #);
          vStack: [8] @integer; vTop: @integer;
          vKind: [8] @ integer; (* 0: const; 1: register *)
          rStack: [8] @integer; rTop: @integer;
@@ -1303,6 +1305,50 @@ deAllocParameters:
          r2 -> state.ins.blR;
          (if isInner then L[] -> labs.def if);
       #);
+   genProxy:
+      (#
+      do (state.thisDescInx,true,0,0,2,true)  ->  state.gen_allocTemplate;
+         descs.OD[state.thisDescInx].name[] -> mkEntryName -> ins.blLab;
+         rtn
+      #);
+   allocValueProxy:
+      (# holderR,valueOff,valR,callee: @integer
+      enter(holderR,valueOff)
+      do (holderR,reg.heapTop,32) -> ins.strD;
+         reg.getV -> valR;
+         (valR,valueOff * 8) -> ins.movI;
+         (valR,reg.heapTop,40) -> ins.strD;
+         reg.getR -> callee;
+         (*(reg.thisObj,callee) -> ins.movR;*)
+         (* we probably need to generate code for a proxy
+          * and then call the value code
+          * we must return to the proxy to return to original caller
+          *)
+      #);
+   invokeVal:
+      (# descno,valueOff,objSize: @integer; inValueObj: @Boolean; N: ^Text
+      enter(descno,valueOff,inValueObj)
+      do objDescTables.ODtable[descNo].name[] -> mkEntryName -> N[];
+         objDescTables.ODtable[descNo].objSize -> objSize;
+          'invokeVal'->com(#do N[] -> out.puttext; ' objSize:'->out.puttext;  objSize -> out.putint; #);
+          (* 
+           * holder -> x15 -- inValueObj: xx else thisObj 
+           * valueOff -> x0
+           * descNo -> x1
+           * blLab descNo-proxy
+           * callee -> thisObj
+           * code = descNo.code
+           *)
+         (reg.thisObj,valueOff) -> allocValueProxy;
+         (if '_this' -> ((1,5) -> N.sub).equal then 
+            '; OBS! SKIP: ' -> out.puttext; 'BUM: '->puttext; N[] -> putline
+         else
+            (if true then
+               N[] -> ins.blLab
+            else
+               '__proxy'->N.append -> ins.blLab
+         if)if)
+      #);
    doInner:
       (# descNo,callee,dinx,innerRtnOff,r2: @integer; useRtnVal: @boolean; lab: ^Text
       enter(descNo,dinx,innerRtnOff,useRtnVal)
@@ -1519,7 +1565,7 @@ do '\n\t\t; objSize:'->out.puttext; objSize -> out.putint;
    ' vTmpOff:'->out.puttext; vTmpOff->out.putint; 
    ' rTmpOff:'->out.puttext; rTmpOff->out.putint; 
    
-   (state.thisDescInx,true,0,0,objSize)  ->  state.gen_allocTemplate;
+   (state.thisDescInx,true,0,0,objSize,isValueObj) ->  state.gen_allocTemplate;
    state.allocParameters;
 ---actions:descriptor---
 (# doLab: ^Text
@@ -1732,12 +1778,30 @@ do state.stat;
    rrd -> state.stacks.rPush;
    state.stat
 #)
+---vpushg:descriptor---
+(# holderR,inxR,value,rVal,rProxy: @integer; (* off in holder *)
+do state.stacks.rPop -> rProxy;
+   state.reg.getR -> holderR;
+   (holderR,rProxy,1) -> state.ins.ldr;
+   state.reg.getV -> inxR;
+   (inxR,rProxy,2) -> state.ins.ldr; 
+   (inxR,inxR,(3 + off) * 8) -> state.ins.addI;
+   state.reg.getV -> rVal;
+   (inxR,holderR,inxR) -> state.ins.ldrR;
+   (inxR,state.regKind) -> state.stacks.vPush;
+   holderR -> state.reg.freeR; rProxy -> state.reg.freeR;
+   state.stat;
+#)
 ---fpushg:descriptor---
 (# f,r: @integer
 do state.reg.getF -> f; state.stacks.rPop -> r;
    (f,r,off) -> state.ins.ldrF;
    r -> state.reg.freeR;
    f -> state.stacks.fPush
+#)
+---fvpushg:descriptor---
+(#
+do 'fvpushg'->state.missing
 #)
 ---pushParam:doPart---
 do (if false then 
@@ -1795,6 +1859,27 @@ do state.stat;
        '\n; MISSING str because of x27 registers\n'->out.puttext
    if)
  #)
+---vstoreg:descriptor---
+ (# holderR,inxR,value,rVal,rProxy: @integer; (* off in holder *)
+ do 'vstoreg'->state.missing;
+    (if state.stacks.vTopKind = state.valueKind then;
+      state.stacks.vPop -> value;
+      state.reg.getV -> rVal;
+      (rVal,value) -> state.ins.movI;
+   else
+      state.stacks.vPop -> rVal;
+   if);
+   state.stacks.rPop -> rProxy;
+   state.reg.getR -> holderR;
+   (holderR,rProxy,1) -> state.ins.ldr;
+   state.reg.getV -> inxR;
+   (inxR,rProxy,2) -> state.ins.ldr; 
+   (inxR,inxR,(3 + off) * 8) -> state.ins.addI;
+   (rVal,holderR,inxR) -> state.ins.strR;
+   inxR->state.reg.freeV;
+   rVal -> state.reg.freeV;
+   holderR -> state.reg.freeR
+ #)
  ---fstoreg:descriptor---
  (# r,f: @integer
  do state.stacks.rPop -> r;
@@ -1803,6 +1888,10 @@ do state.stat;
     f -> state.reg.freef;
     r -> state.reg.freeR;
     state.stat
+ #)
+ ---fvstoreg:descriptor---
+ (#
+ do 'fvstoreg'->state.missing
  #)
 ---rstore:descriptor---
 (* store in thisObj, which is not on rStack *)
@@ -1966,7 +2055,8 @@ do 1 -> defLab;
 #)
 ---invokeVal:descriptor---
 (#
-do 'invokeVal'->state.missing
+do 'invokeVal'->state.missing;
+   (descno,valueOff,inValueObj) -> state.invokeVal
 #)
 ---invokev:descriptor---
 (* adrp    x0, VDT@PAGE
@@ -2220,6 +2310,7 @@ do (* jump to super.DO *)
 ---endClass:descriptor---
 (#
 do (*state.printVDT*)
+   (if false and isValueObj then state.genProxy if)
 #)
 ---mkLLVMvirtualDefs:descriptor---
 (# #)
