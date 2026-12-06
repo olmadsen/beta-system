@@ -1312,18 +1312,13 @@ deAllocParameters:
          rtn
       #);
    allocValueProxy:
-      (# holderR,valueOff,valR,callee: @integer
+      (# holderR,valueOff,valR: @integer
       enter(holderR,valueOff)
       do (holderR,reg.heapTop,32) -> ins.strD;
          reg.getV -> valR;
          (valR,valueOff * 8) -> ins.movI;
          (valR,reg.heapTop,40) -> ins.strD;
-         reg.getR -> callee;
-         (*(reg.thisObj,callee) -> ins.movR;*)
-         (* we probably need to generate code for a proxy
-          * and then call the value code
-          * we must return to the proxy to return to original caller
-          *)
+         valR -> reg.freeV
       #);
    invokeVal:
       (# descno,valueOff,objSize: @integer; inValueObj: @Boolean; N: ^Text
@@ -1335,19 +1330,28 @@ deAllocParameters:
            * holder -> x15 -- inValueObj: xx else thisObj 
            * valueOff -> x0
            * descNo -> x1
-           * blLab descNo-proxy
-           * callee -> thisObj
-           * code = descNo.code
+           * blLab descNo
            *)
          (reg.thisObj,valueOff) -> allocValueProxy;
-         (if '_this' -> ((1,5) -> N.sub).equal then 
-            '; OBS! SKIP: ' -> out.puttext; 'BUM: '->puttext; N[] -> putline
-         else
-            (if true then
-               N[] -> ins.blLab
-            else
-               '__proxy'->N.append -> ins.blLab
-         if)if)
+         N[] -> ins.blLab
+      #);
+   mkValueProxy:
+      (# descNo,off,holderR,originR: @integer; isValueObj,originIsValueObj: @Boolean
+      enter (descNo,off,isValueObj,originIsValueObj)
+      do stat;
+         stacks.rPop -> holderR;
+         stacks.rPop -> originR;
+         (holderR,off) -> allocValueProxy;
+         originR -> reg.freeR;
+         (if holderR <> originR then holderR -> reg.freeR if);
+         stat;
+         (*(reg.thisObj,reg.heapTop) -> ins.movI;*)
+         reg.getR -> originR;
+         stat;
+         (originR,reg.heapTop) -> ins.movR;
+         originR -> stacks.rPush;
+         (reg.heapTop,reg.heapTop,(3 + 3) *8) -> ins.addI;
+         stat
       #);
    doInner:
       (# descNo,callee,dinx,innerRtnOff,r2: @integer; useRtnVal: @boolean; lab: ^Text
@@ -1861,8 +1865,7 @@ do state.stat;
  #)
 ---vstoreg:descriptor---
  (# holderR,inxR,value,rVal,rProxy: @integer; (* off in holder *)
- do 'vstoreg'->state.missing;
-    (if state.stacks.vTopKind = state.valueKind then;
+ do (if state.stacks.vTopKind = state.valueKind then;
       state.stacks.vPop -> value;
       state.reg.getV -> rVal;
       (rVal,value) -> state.ins.movI;
@@ -2045,18 +2048,11 @@ do (N[],descNo,staticOff,useRtnVal) -> state.invoke;
 do 1 -> defLab;
    N[] -> state.mkEntryName -> state.ins.blLab;
    2 -> defLab;
-   (if true then 
-      state.rtn
-   else
-   '\n\t ldr lr, [x28,#0]' -> out.puttext;  (* restore lr *)
-   '\n\t ldr x28, [x28,#8]' -> out.puttext; (* restore thisObj *)
-   '\n\t ret' -> out.puttext;
-  if)
+   state.rtn
 #)
 ---invokeVal:descriptor---
 (#
-do 'invokeVal'->state.missing;
-   (descno,valueOff,inValueObj) -> state.invokeVal
+do (descno,valueOff,inValueObj) -> state.invokeVal
 #)
 ---invokev:descriptor---
 (* adrp    x0, VDT@PAGE
@@ -2122,7 +2118,8 @@ do 'mkRindexed'->state.missing;
 (# #)
 ---mkValueProxy:descriptor---
 (#
-do 'mkValueProxy'->state.missing
+do 'mkValueProxy'->state.missing;
+   (descNo,off,isValueObj,originIsValueObj) -> state.mkValueProxy
 #)
 ---mkIndexedValueProxy:descriptor---
 (#
