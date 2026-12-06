@@ -479,7 +479,15 @@ do true -> isArm;
                if);
                v -> rStack[rTop]
             #);
-         rdouble: (#do (if rTop > 0 then rStack[rTop] -> rPush if)#);
+         rdouble: 
+            (# r1,r2: @integer
+            do (if rTop > 0 then
+                  rStack[rTop] -> r1;
+                  reg.getR -> r2;
+                  (r2,r1) -> ins.movR;
+                  r2 -> rPush
+               if)
+            #);
          rPop: 
             (# r: @integer 
             do (if (rTop > 0) and (rTop <= 8) then rStack[rTop] -> r; rTop - 1 -> rTop
@@ -1333,14 +1341,15 @@ deAllocParameters:
            * blLab descNo
            *)
          (reg.thisObj,valueOff) -> allocValueProxy;
-         N[] -> ins.blLab
+         N[] -> ins.blLab;
+         descNo -> state.deAllocParameters
       #);
    mkValueProxy:
       (# descNo,off,holderR,originR: @integer; isValueObj,originIsValueObj: @Boolean
       enter (descNo,off,isValueObj,originIsValueObj)
       do stat;
-         stacks.rPop -> holderR;
          stacks.rPop -> originR;
+         stacks.rPop -> holderR;
          (holderR,off) -> allocValueProxy;
          originR -> reg.freeR;
          (if holderR <> originR then holderR -> reg.freeR if);
@@ -2021,6 +2030,54 @@ do 'vShiftUp'->state.missing
 ---vShiftdown:descriptor---
 (#
 do 'vShiftDown'->state.missing
+#)
+---pushParam:doPart---
+do 
+---pushValue:descriptor---
+(# srcR,vR: @integer
+do 'pushValue'->state.missing;(*
+    op2 -> srcOff; op1 -> size; 
+    thisStack.rPop -> srcObj[];
+   (for i: size repeat
+      srcOff + i - 1 -> srcObj.get -> value;
+      value -> thisStack.vPush;
+   for);*)
+   state.stacks.rPop -> srcR;
+   (for i: size repeat
+   state.reg.getV -> vR;
+      (vR,srcR,off + i - 1) -> state.ins.ldr;
+      (vR,state.regKind) -> state.stacks.vPush
+   for);
+   srcR -> state.reg.freeR
+#)
+---vassign:descriptor---
+(# destR,vR: @integer
+do 'vassign'->state.missing;
+   (* op2 -> destOff; op1 -> size; op1 -> mode;
+   thisStack.rpop -> destObj[];
+   (for i: size repeat thisStack.vPop -> D[i] for); 
+   (if (mode = 1) then 
+      destOff + (3->destObj.get) -> destOff;
+      (if mkRunTrace then destOff -> out.putint; out.newline if);
+      2 -> destObj.rget -> destObj[]; 
+   if);
+   (for i: size repeat
+      D[i] -> value;
+      (destOff + size - i, value) -> destObj.put
+   for);*)
+   state.stacks.rPop -> destR;
+   (if mode = 1 then
+      'vassign:mode=1:'->state.missing
+   if);
+   (for i: size repeat
+       state.stacks.vPop -> vR;
+       (vR,destR,off + size -i) -> state.ins.str;
+       vR -> state.reg.freeV
+   for)
+#)
+---vEq:descriptor---
+(#
+do 'vEq'->state.missing
 #)
 ---initInvocation:descriptor---
 (* if this invocation is in a parameter-list, 
