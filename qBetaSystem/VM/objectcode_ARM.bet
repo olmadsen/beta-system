@@ -920,14 +920,15 @@ allocParameters:
       (for i: theOD.pTop repeat 
          (if theOD.params[i]
          // 0 then (reg.getV,regKind) -> stacks.vPush
-         // 1 then 
+         // 1 then
+            (for theOD.parSize[i] + 1 repeat (reg.getV,regKind) -> stacks.vPush for)
          // 2 then reg.getR -> stacks.rPush;
          // 3 then
       if)for);
       (if theOD.hasOrigin then reg.getR -> stacks.rPush if)
    #);
 deAllocParameters:
-    (# theOD: ^objDescTables.ODentry; descNo: @integer
+    (# theOD: ^objDescTables.ODentry; doescNo: @integer
     enter descNo
     do 'deAllocPar:'->com; descNo->out.putint; 
       ' vTmpSaved:'->out.puttext; vTmpSaved->out.putint; (* not used ? *) ' '->out.put;
@@ -1313,52 +1314,73 @@ deAllocParameters:
          r2 -> state.ins.blR;
          (if isInner then L[] -> labs.def if);
       #);
-   genProxy:
+   genProxy: (* noy used *)
       (#
       do (state.thisDescInx,true,0,0,2,true)  ->  state.gen_allocTemplate;
          descs.OD[state.thisDescInx].name[] -> mkEntryName -> ins.blLab;
          rtn
       #);
    allocValueProxy:
-      (# holderR,valueOff,valR: @integer
-      enter(holderR,valueOff)
-      do (holderR,reg.heapTop,32) -> ins.strD;
-         reg.getV -> valR;
-         (valR,valueOff * 8) -> ins.movI;
-         (valR,reg.heapTop,40) -> ins.strD;
-         valR -> reg.freeV
+      (* ValueProxy:
+       *      0: VDT
+       *      8: caller
+       *     16: rtn
+       *   1:24: origin
+       *   2:32: holder
+       *   3:40: offSet
+       *   4:48: descNo
+       *)
+      (# originR,holderR,valueOff,descNo,r: @integer; inValueObj: @boolean
+      enter(originR,holderR,valueOff,descNo,inValueObj)
+      do (originR,reg.heapTop,24) -> ins.strD; 'store origin'->appCom;
+         reg.getV -> r;
+         (if inValueObj then
+            reg.getR -> holderR; 
+            (holderR,reg.thisObj,32) -> ins.ldrD; 'get holder'->appCom; 
+            (r,reg.thisObj,40) -> ins.ldrD;
+            (r,r,valueOff * 8) -> ins.addI;
+         else 
+            (r,valueOff * 8) -> ins.movI;
+         if);
+         (holderR,reg.heapTop,32) -> ins.strD; 'store holder'->appCom;
+         (r,reg.heapTop,40) -> ins.strD; 'store offSet'->appCom;
+         (r,descNo) -> ins.movI;
+         (r,reg.heapTop,48) -> ins.strD; 'store descNo'->appCom;
+         r -> reg.freeV;
+         originR -> reg.freeR;
+         holderR -> reg.freeR
       #);
    invokeVal:
       (# descno,valueOff,objSize: @integer; inValueObj: @Boolean; N: ^Text
       enter(descno,valueOff,inValueObj)
       do objDescTables.ODtable[descNo].name[] -> mkEntryName -> N[];
          objDescTables.ODtable[descNo].objSize -> objSize;
-          'invokeVal'->com(#do N[] -> out.puttext; ' objSize:'->out.puttext;  objSize -> out.putint; #);
-          (* 
-           * holder -> x15 -- inValueObj: xx else thisObj 
-           * valueOff -> x0
-           * descNo -> x1
-           * blLab descNo
-           *)
-         (reg.thisObj,valueOff) -> allocValueProxy;
+         'invokeVal'->com(#do
+            N[]->out.puttext; ' objSize:'->out.puttext;  objSize->out.putint;
+            (if inValueObj then ' inValueObj'->out.putText if)
+         #);
+         (0,reg.thisObj,valueOff,descNo,inValueObj) -> allocValueProxy; (* save holder here, not always thisObj *)
          N[] -> ins.blLab;
-         descNo -> state.deAllocParameters
+         descNo -> state.deAllocParameters;
       #);
    mkValueProxy:
-      (# descNo,off,holderR,originR: @integer; isValueObj,originIsValueObj: @Boolean
+      (# descNo,off,holderR,originR,proxyR: @integer; isValueObj,originIsValueObj: @Boolean
       enter (descNo,off,isValueObj,originIsValueObj)
       do stat;
          stacks.rPop -> originR;
          stacks.rPop -> holderR;
-         (holderR,off) -> allocValueProxy;
-         originR -> reg.freeR;
-         (if holderR <> originR then holderR -> reg.freeR if);
+         (originR,holderR,off,descNo,originIsValueObj) -> allocValueProxy;
          stat;
-         (*(reg.thisObj,reg.heapTop) -> ins.movI;*)
-         reg.getR -> originR;
+         (if originIsValueObj then
+            'mkValueProxy:originIsValueObj:'->missing
+            (* probably allocValueProxy that should check originIsValueObj *)
+          else
+             
+         if);
+         reg.getR -> proxyR;
          stat;
-         (originR,reg.heapTop) -> ins.movR;
-         originR -> stacks.rPush;
+         (proxyR,reg.heapTop) -> ins.movR;
+         proxyR -> stacks.rPush;
          (reg.heapTop,reg.heapTop,(3 + 3) *8) -> ins.addI;
          stat
       #);
@@ -2035,25 +2057,46 @@ do 'vShiftDown'->state.missing
 do 
 ---pushValue:descriptor---
 (# srcR,vR: @integer
-do 'pushValue'->state.missing;(*
-    op2 -> srcOff; op1 -> size; 
-    thisStack.rPop -> srcObj[];
+do state.stacks.rPop -> srcR;
    (for i: size repeat
-      srcOff + i - 1 -> srcObj.get -> value;
-      value -> thisStack.vPush;
-   for);*)
-   state.stacks.rPop -> srcR;
-   (for i: size repeat
-   state.reg.getV -> vR;
+      state.reg.getV -> vR;
       (vR,srcR,off + i - 1) -> state.ins.ldr;
       (vR,state.regKind) -> state.stacks.vPush
    for);
    srcR -> state.reg.freeR
 #)
+---prepareValueArgs:descriptor--
+(* called before invokeVal for a valueObj parameter; the setup is registers x0,x1,x2
+ * where x1,x2 parameters, x3 = 0 or 1 ; may alos be x4,x5,x6 or any other indexcies
+ *   jmpZero x3, L1
+ *   vassign
+ *   jmp L2
+ *  L1: invokeval
+ *  L2: 
+ *)
+(# args:[16] @integer; top,r: @integer
+do (if objSize > 0 then (* problem with vEq *)
+      (for i: objSize repeat (* not really objSize, but paramSize *)
+         state.stacks.vPop -> r -> args[top + 1 -> top];
+         (*r -> state.reg.freeV;*)
+      for);
+
+      (if args[top] <> 0 then 
+         'ReAlloc arg reg:'->state.com
+             (#do (for i: top repeat args[i] -> out.putint; ' ' -> out.put for)#);
+         (for i: top repeat 
+            (* Just a quick HACK - must be fixed *)
+            (i - 1,args[top - i + 1]) -> state.ins.movR; (*ReAlloc arg reg:3: 6 5 4 *)
+            (i - 1,state.regKind) -> state.stacks.vPush
+         for);
+      else
+         (for i: objSize repeat (args[objSize - i + 1],state.regKind) -> state.stacks.vPush for)
+      if);
+   if)
+#)
 ---vassign:descriptor---
-(# destR,vR: @integer
-do 'vassign'->state.missing;
-   (* op2 -> destOff; op1 -> size; op1 -> mode;
+(# destR,vR: @integer; regs: [16] @integer; top: @integer
+do (* op2 -> destOff; op1 -> size; op1 -> mode;
    thisStack.rpop -> destObj[];
    (for i: size repeat thisStack.vPop -> D[i] for); 
    (if (mode = 1) then 
@@ -2070,10 +2113,16 @@ do 'vassign'->state.missing;
       'vassign:mode=1:'->state.missing
    if);
    (for i: size repeat
-       state.stacks.vPop -> vR;
+       state.stacks.vPop -> vR -> regs[top + 1 -> top];
        (vR,destR,off + size -i) -> state.ins.str;
-       vR -> state.reg.freeV
-   for)
+       (if not noFreeReg then vR -> state.reg.freeV 
+       if);
+   for);
+   (if noFreeReg then 
+      (for i: top repeat 
+         (regs[top - i + 1],state.regKind) -> state.stacks.vPush
+   for)if);
+   state.stat
 #)
 ---vEq:descriptor---
 (#
@@ -2170,13 +2219,31 @@ do state.stacks.vpop -> state.reg.freeV;
 do 'mkRindexed'->state.missing;
 #)
 ---saveAndSetThis:descriptor---
-(# #)
+(# r: @integer
+do (* thisStack.rPoP -> X[]; thisObj[] -> thisStack.rPush; X[] -> thisObj[]*)
+   state.stat;
+   (if false then
+   state.stacks.rPop -> r; (* the holder - should be used in invokeVal *)
+   state.reg.thisObj -> state.stacks.rPush;
+   (state.reg.thisObj,r) -> state.ins.movR;
+   r -> state.reg.freeR;
+   state.stat
+   if)
+#)
 ---restoreThis:descriptor---
-(# #)
+(# r: @integer
+do (* thisStack.rPop -> thisObj[]; *)
+   (if false then
+   state.stat;
+   state.stacks.rPop -> r;
+   (state.reg.thisObj,r) -> state.ins.movR;
+   r -> state.reg.freeR;
+   state.stat
+   if)
+#)
 ---mkValueProxy:descriptor---
 (#
-do 'mkValueProxy'->state.missing;
-   (descNo,off,isValueObj,originIsValueObj) -> state.mkValueProxy
+do (descNo,off,isValueObj,originIsValueObj) -> state.mkValueProxy
 #)
 ---mkIndexedValueProxy:descriptor---
 (#
