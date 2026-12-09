@@ -217,23 +217,10 @@ StorageAllocator: restrictions
                (* compute max vSize and rSize of this(Argument)-list; 
                 * thisStack.vArgNo = thisStack.rArgNo = 0
                 *)
-               (# N: ^Node; OI: ^ObjectInvocation; P: ^Pattern
+               (# 
                do (if (noOfSons > 0) then
-                     (if traceTmp then
-                        '**** Arguments:'->dumpT; dopt -> dumpTN; (father[]->N[]).isObjectInvocation -> putboolean;father.dopt -> dumpTN;origin.encOG.dopt -> putheadN
-                     if);
-                     (if false and not newFeature then
-                        tmpStack.initArgs;
-                        (if (father[]->N[]).isObjectInvocation then 
-                           N[] -> OI[];
-                           (if OI.ATd.isPattern then
-                              OI.ATd[] -> P[]; 
-                              (if P.OG.IS.newOriginOff > 0 then
-                                 (0,1) -> tmpStack.push
-                        if)if)if);
-                     if);
-                     scanSons(#do current.computeTmp -> tmpStack.push #); 
-                     (if false and not NewFeature then tmpStack.endArgs if)
+                     (if traceTmp then '**** Arguments:'->dumpT; dopt -> dumpTN if);
+                     scanSons(#do current.computeTmp -> tmpStack.push #)
                if)#)
          #);
       AssignmentStatement::<
@@ -768,7 +755,7 @@ StorageAllocator: restrictions
                   if)if)#);
                   tmpStack.collect
                   (#
-                  do (if true or traceTmp then '**** Items:final:'->dumpT; dopt -> putHeadN if);
+                  do (if traceTmp then '**** Items:final:'->dumpT; dopt -> putHeadN if);
                      (* super and main have each their own possible tmp-area *)
                      (if vMax > 0 then qsize + 1 -> vTmpOff; qSize + vMax -> qSize  if);
                      (if rMax > 0 then qsize + 1 -> rTmpOff; qSize + rMax -> qSize  if);
@@ -1009,23 +996,20 @@ StorageAllocator: restrictions
             computeTmp::
                (# P: ^Pattern
                do ATd.computeTmp  -> (vTmpNo,rTmpNo);
-                  (if true or traceTmp then
+                  (if traceTmp then
                       '**   OI:'->dumpT; dopt->dumpT; vTmpNo->dumpI; rTmpNo->dumpI; 
                       'father:'->dumpT; father.label -> dumpT; args.NoOfSons -> dumpI; 
                       'basicValue:'->dumpT; ATd.OG.isBasicValue -> dumpB;
                       newline;
                   if);
-                  ATd.OG.isBasicValue -> tmpStack.nxtInvIsBasic;
-                  (if true or newFeature then
-                     tmpStack.initArgs;
-                     (if ATd.isPattern then
-                        ATd[] -> P[]; 
-                        (if P.OG.IS.newOriginOff > 0 then
-                           (0,1) -> tmpStack.push
-                     if)if);
-                  if);
+                  ATd.OG.isBasicValue -> tmpStack.initInvocation;
+                  (if ATd.isPattern then
+                     ATd[] -> P[]; 
+                     (if P.OG.IS.newOriginOff > 0 then
+                        (0,1) -> tmpStack.push
+                  if)if);
                   args.computeTmp;
-                  (if true or newFeature then tmpStack.endArgs if)
+                  tmpStack.endInvocation
                #)
          #);
       LabelDecl::<
@@ -1073,16 +1057,15 @@ StorageAllocator: restrictions
             computeTmp::
                (# lVn,lRn,rVn,rRn: @integer
                do (if isArm then
-                     pfctracer(#do 'BinExp:'->TT; dopt->TT; M.label -> TT;  M.ATd.OG.isBasicValue -> BB #);
-                     M.ATd.OG.isBasicValue -> tmpStack.nxtInvIsBasic;
-                     tmpStack.initArgs;
+                     ctracer(#do 'BinExp:'->TT; dopt->TT; M.label -> TT;  M.ATd.OG.isBasicValue -> BB #);
+                     M.ATd.OG.isBasicValue -> tmpStack.initInvocation;
                      leftRec.computeTmp -> (lVn,lRn); 
                      ctracer(#do 'Left:'->TT; leftRec.dopt->TT; lVn->II; lRn -> II; #);
                      (lVn,lRn) -> tmpStack.push;
-                     pfctracer(#do 'BinExp:M:'->TT; M.dopt->TT; 'isBasicValue:'->TT; M.ATd.OG.isBasicValue -> BB #);  
+                     ctracer(#do 'BinExp:M:'->TT; M.dopt->TT; 'isBasicValue:'->TT; M.ATd.OG.isBasicValue -> BB #);  
                      M.computeTmp -> (rVn,rRn);
-                     pfctracer(#do 'BinExp:end:'->TT; dopt->TT; 'v/rItemMax:'->TT; tmpStack.vItemMax -> II; tmpStack.rItemMax->II #);
-                     tmpStack.endArgs
+                     ctracer(#do 'BinExp:end:'->TT; dopt->TT; 'v/rItemMax:'->TT; tmpStack.vItemMax -> II; tmpStack.rItemMax->II #);
+                     tmpStack.endInvocation
                   else
                      leftRec.computeTmp -> (lVn,lRn); M.computeTmp -> (rVn,rRn);
                   if);
@@ -1169,34 +1152,34 @@ StorageAllocator: restrictions
          (* Methods called from computeTmp:
           * Items:  
           *    clear: called at start of Items
-          *           Item: 
-          *              initItem: called a start of Item
-          *                 Arguments:
-          *                     initArgs: called at start of Argument
-          *                         Arg: 
-          *                             push: called for each argument in Argument
-          *                     endArgs: called at end of Arguments
-          *              endItem: we need this one
+          *      Item: 
+                    initItem: called a start of Item
+          *            ObjectInvocation/BinaryExp:
+          *               initInvocation: called at start of each OI - should it be INV?
+          *                  Arguments:
+          *                     Arg: push: called for each argument in Argument
+          *               endInvocation: called at end of Arguments
+          *        endItem: we need this one
           *    collect: called at end of Items
           *)
          (# vMax,rMax,  (* vMax and rMax for enclosing Items *)
-            argTopMax,
             vItemMax,rItemMax: @integer; (* no of tmps needed for enclosing Item *)
             nxtInvIsBasic: @boolean;
             vArgNo,rArgNo: [8] @integer; argTop: @integer; (* vSize and rSize of current Argument-list *)
             clear: (* called for start of Items::computeTmp *)
                (# 
                do (if traceTmp then '**   clear:'->dumpT; vMax->dumpI; rMax->dumpI; newline if);
-                  0 -> vMax -> rMax -> vItemMax -> rItemMax -> argTopMax -> vArgNo -> rArgNo 
+                  0 -> vMax -> rMax -> vItemMax -> rItemMax -> vArgNo -> rArgNo 
                #);
             initItem: 
                (# do (if traceTmp then '**** initItem:'->dumpT; show if); 0 -> vItemMax -> rItemMax -> vArgNo -> rArgNo #);
-            initArgs:
+            initInvocation:
                (# vSum,rSum: @integer
-               do (if traceTmp then '**** initArgs:'->dumpT; show if);
+               enter nxtInvIsBasic
+               do (if traceTmp then '**** initInvocation:'->dumpT; show if);
                   (* we are initiating a new invocation and should add the size/kind of the return value *)
-                  (if not newFeature or not nxtInvIsBasic then 
-                     pfctracer(#do 'initArgs:not nxtInvIsBasic'->TT; #);
+                  (if not nxtInvIsBasic then 
+                     ctracer(#do 'initInvocation:not nxtInvIsBasic'->TT; #);
                      (for i: argTop repeat vArgNo[i] + vSum -> vSum; rArgNo[i] + rSum -> rSum for);
                      (if vSum > vItemMax then vSum -> vItemMax if);
                      (if rSum > rItemMax then rSum -> rItemMax if);
@@ -1205,7 +1188,6 @@ StorageAllocator: restrictions
                       vArgNo.range -> vArgNo.extend; rArgNo.range -> rArgNo.extend
                   if);
                   false -> nxtInvIsBasic;
-                  (if argTop > argTopMax then argTop -> argTopMax if);
                   0 -> vArgNo[argTop] -> rArgNo[argTop]
                #);
             push: (* Called for each elm in Argument-list to count no of params *)
@@ -1214,7 +1196,7 @@ StorageAllocator: restrictions
                do (if traceTmp then '**   push:'->dumpT; vN->dumpI; rN->dumpI; show if);
                   vArgNo[argTop] + vN -> vArgNo[argTop]; rArgNo[argTop] + rN -> rArgNo[argTop]
                #);
-            endArgs: (#do (if traceTmp then '**** endArgs:'->dumpT; show if); argTop - 1 -> argTop #);
+            endInvocation: (#do (if traceTmp then '**** endInvocation:'->dumpT; show if); argTop - 1 -> argTop #);
             endItem: (* called at the start of each Argument-list *)
                (#
                do (if traceTmp then '**** endItem:'->dumpT; show if);
@@ -1227,12 +1209,11 @@ StorageAllocator: restrictions
                (# vMax,rMax: @integer;
                do tmpStack.vMax -> vMax; tmpStack.rMax -> rMax; (* this is clumsy *)
                   (if (vMax > 0) or (rMax > 0) then
-                     (if true or traceTmp then
-                         '**** TmpStorage needed, vMax:' -> dumpT; vMax->dumpI; 'rMax:'->dumpT; rMax->dumpI;
-                         'argTopMax:'->dumpT; argTopMax->dumpI; 'for:'->dumpT; newline
+                     (if traceTmp then
+                         '**** TmpStorage needed, vMax:' -> dumpT; vMax->dumpI; 'rMax:'->dumpT; rMax->dumpI;'for:'->dumpT; newline
                      if);
                      inner collect;
-                     (if true or traceTmp then newline if)
+                     (if traceTmp then newline if)
                if)#);
             show:
                (#
