@@ -26,7 +26,7 @@ do true -> isArm;
       enter msg[]
       do '\n; OBS! MISSING implementation: '->out.puttext; msg[] -> out.puttext
       #);
-   error: (# msg: ^Text enter msg[]  do '\n; ERROR! '->out.puttext; msg[] -> out.puttext; #);
+   error: (# msg: ^Text enter msg[]  do '\n; ERROR! '->out.puttext; msg[] -> out.puttext; inner error #);
    StringIdODT: ^text;
    x0: (#exit 0 #);
    x1: (#exit 1 #);
@@ -372,8 +372,65 @@ do true -> isArm;
          lr: (#exit 30 #);
          refRtnBusy: @Boolean;
          vRegNo,rRegNo,fRegNo: @integer;
-         init: (# do valueBase -> vRegNo; refBase -> rRegNo #);
+         vRegs,rRegs: [12] @Boolean;
+         initX: (# do valueBase -> vRegNo; refBase -> rRegNo #);
+         init: 
+            (#
+            do (*valueBase -> vRegNo; refBase -> rRegNo;*)
+               (for i: vRegs.range repeat false -> vRegs[i] for);
+               (for i: rRegs.range repeat false -> rRegs[i] for);
+            #);
          getV:
+            (# rn: @integer
+            do (for i: vRegs.range repeat
+                  (if not vRegs[i] then
+                     true -> vRegs[i]; i - 1 -> rn;
+                     rn -> tmp.addV;
+                     leave getV
+               if)for);
+               'No free vRegs'-> Error;
+            exit rn
+            #);
+         freeV:
+            (# rn: @integer
+            enter rn
+            do (if (rn < 0) or (rn >= vRegs.range) then
+                  (if rn =  27 then leave freeV if);
+                  'freeV:rn out of range: '->error(#do rn -> out.putint; ' ' -> out.put; vRegs.range -> out.putint; #)
+               if);
+               (if not vRegs[rn + 1] then 
+                  'vReg is already free'->error(#do rn -> out.putint #)
+               else 
+                  false -> vRegs[rn + 1];
+                  rn -> tmp.freeV;
+               if)
+            #);
+         getR:
+            (# rn: @integer
+            do (for i: rRegs.range repeat
+                  (if not rRegs[i] then
+                     true -> rRegs[i]; refBase + i - 1 -> rn;
+                     rn -> tmp.addR;
+                     leave getR
+               if)for);
+               'No free rRegs'-> Error;
+            exit rn
+            #);
+         freeR:
+            (# rn: @integer
+            enter rn
+            do (if (rn < refBase) or (rn >= refBase + rRegs.range - 1) then
+                  (if rn // thisObj // heapTop // lr // 27 then leave freeR if);
+                  'freeR:rn out of range: '->error(#do rn -> out.putint; ' ' -> out.put; refBase + rRegs.range - 1 -> out.putint #)
+               if);
+               (if not rRegs[rn - refBase + 1] then 
+                  'rReg is already free'->error(#do rn -> out.putint #)
+               else 
+                  false -> rRegs[rn - refBase + 1];
+                  rn -> tmp.freeR;
+               if)
+            #);
+         getVx:
             (# rn: @integer
             do vRegNo -> rn;
                (if (vRegNo + 1 -> vRegNo) >= refBase then
@@ -382,7 +439,7 @@ do true -> isArm;
                rn -> tmp.addV
             exit rn
             #);
-         freeV:
+         freeVx:
             (# rn: @integer
             enter rn
             do (if rn = (vRegNo - 1) then 
@@ -391,7 +448,7 @@ do true -> isArm;
                else
                   '\n;!!!! ERROR:VALregister mismatch: ' ->out.puttext; rn -> out.putint; ','->out.put; vRegNo->out.putint;
             if)#);
-         getR:
+         getRx:
             (# rn: @integer
             do rRegNo -> rn;
                (if (rRegNo + 1 -> rRegNo) >= thisObj then 
@@ -400,7 +457,7 @@ do true -> isArm;
                rn -> tmp.addR
             exit rn
             #);
-         freeR:
+         freeRx:
             (# rn: @integer
             enter rn
             do (if rn = (rRegNo - 1) then 
@@ -434,12 +491,19 @@ do true -> isArm;
 
                if)
             #);
-         stat: 
+         statx: 
             (# 
             do (if true then
                   'vN:' -> out.puttext; vRegNo -> out.putint; 
                   ' rN: ' -> out.puttext; rRegNo -> out.putint 
             if)#);
+         stat:
+            (#
+            do 'vN:' -> out.puttext;
+               (for i: vRegs.range repeat (if vRegs[i] then i - 1 ->out.putint; ','->out.put if)for);
+               'rN:' -> out.puttext;
+               (for i: rRegs.range repeat (if rRegs[i] then refBase + i - 1 ->out.putint; ','->out.put if)for);
+            #);
          print: (# rn: @integer enter rn do 'x'->out.put; rn -> out.putint #)
       do
       #);
@@ -630,7 +694,8 @@ do true -> isArm;
          storeRtmp:
             (* restore 1:tmpStack[tmpTop].rRegNo *)
             (# rr: @integer; 
-            do (for i: tmpStack[tmpTop].rRegNo repeat
+            do 'storeRtmp:'->com(#do tmpStack[tmpTop].rRegNo ->out.putint #);
+               (for i: tmpStack[tmpTop].rRegNo repeat
                   stacks.rPop -> rr;
                   (rr,reg.thisObj,getRtmp) -> ins.str;
                   rr -> reg.freeR;
@@ -1361,7 +1426,7 @@ deAllocParameters:
             N[]->out.puttext; ' objSize:'->out.puttext;  objSize->out.putint;
             (if inValueObj then ' inValueObj'->out.putText if)
          #);
-         (0,reg.thisObj,valueOff,descNo,inValueObj) -> allocValueProxy; (* save holder here, not always thisObj *)
+         (reg.refBase,reg.thisObj,valueOff,descNo,inValueObj) -> allocValueProxy; (* save holder here, not always thisObj *)
          N[] -> ins.blLab;
          descNo -> state.deAllocParameters;
       #);
