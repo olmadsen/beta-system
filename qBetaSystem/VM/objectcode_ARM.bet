@@ -408,7 +408,7 @@ do true -> isArm;
                   'freeV:rn out of range: '->error(#do rn -> out.putint; ' ' -> out.put; vRegs.range -> out.putint; #)
                if);
                (if not vRegs[rn + 1] then 
-                  'vReg is already free'->error(#do rn -> out.putint #)
+                  'vReg is  '->error(#do rn -> out.putint #)
                else 
                   false -> vRegs[rn + 1];
                   rn -> tmp.freeV;
@@ -430,10 +430,11 @@ do true -> isArm;
             enter rn
             do (if (rn < refBase) or (rn >= refBase + rRegs.range - 1) then
                   (if rn // thisObj // heapTop // lr // 27 then leave freeR if);
-                  'freeR:rn out of range: '->error(#do rn -> out.putint; ' ' -> out.put; refBase + rRegs.range - 1 -> out.putint #)
+                  'freeR:rn out of range:'->error(#do rn->out.putint; ' '->out.put; refBase+rRegs.range - 1->out.putint #);
+                  leave freeR
                if);
                (if not rRegs[rn - refBase + 1] then 
-                  'rReg is already free'->error(#do rn -> out.putint #)
+                  'rReg is already free '->error(#do rn -> out.putint #)
                else 
                   false -> rRegs[rn - refBase + 1];
                   rn -> tmp.freeR;
@@ -525,6 +526,9 @@ do true -> isArm;
          rStack: [8] @integer; rTop: @integer;
          fStack: [8] @integer; fTop: @integer;
          empty: BooleanValue(#do (rTop = 0) and (vTop = 0) and (fTop = 0) -> value #);
+         valEmpty: BooleanValue(#do (vTop = 0) and (fTop = 0) -> value #);
+         refEmpty: BooleanValue(#do (rTop = 0) -> value #);
+
          vPush: 
             (# v,t: @integer 
             enter(v,t) 
@@ -674,10 +678,44 @@ do true -> isArm;
                false -> noDeAlloc;
                (if di > 0 then di -> newTmpRecord if);
                state.stat
-            #); 
+            #);
+         objSize: @integer; (* only relevant for an active invokeval *)
+         storeArgsInTmp:
+            (# rv: @integer
+            do 'storeArgsInTmp:vTop:'->state.com(#do stacks.vTop->out.putint #);
+               0 -> vTmpSaved -> rTmpSaved;
+               L:
+                  (if not stacks.valEmpty then
+                    stacks.vPop -> rv;
+                     (rv,reg.thisObj,getVtmp) -> ins.str;
+                     rv -> reg.freeV;
+                     vTmpSaved + 1 -> vTmpSaved;
+                  if);
+                (if not stacks.refEmpty then
+                    stacks.rPop -> rv;rtmpsavedinvokeval: (* typing error? *)
+                     (rv,reg.thisObj,getRtmp) -> ins.str;
+                     rv -> reg.freeR;
+                     rTmpSaved + 1 -> rTmpSaved;
+                if)
+           #);
+         restoreArgsFromTmps:
+            (# r: @integer
+            do 'restoreArgsFromTmps:vTmpSaved:'
+                  ->com(#do vTmpSaved->out.putint; 'rTmpSaved:'->out.puttext; rTmpSaved->out.putint #);
+               (for i: vTmpSaved repeat
+                  reg.getV -> r;
+                  (r,regKind) -> stacks.vPush;
+                  (r,reg.thisObj,nxtVtmp - 1 -> nxtVtmp) -> ins.ldr;
+               for);
+               (for i: rTmpSaved repeat
+                  reg.getR -> r;
+                  r -> stacks.rPush;
+                  (r,reg.thisObj,nxtRtmp - 1 -> nxtRtmp) -> ins.ldr;
+               for)
+            #);
          getVtmp:
             (# tr: @integer
-            do (if nxtVtmp = 0 then 'nxtVtmp i zero'->error;  'nxtVtmp i zero'->putline;if);
+            do (if nxtVtmp = 0 then 'nxtVtmp i zero'->error;  'nxtVtmp zero'->putline if);
                nxtVtmp -> tr;
                nxtVtmp + 1 -> nxtVtmp
             exit tr
@@ -690,7 +728,10 @@ do true -> isArm;
             #);
          storeVtmp:
             (# rv: @integer
-            do 'storeVtmp:'->com(#do tmpStack[tmpTop].vRegNo ->out.putint #);
+            do 'storeVtmp:'->com(#do
+                  'tmpTop:'->out.puttext; tmpTop ->out.putint; ' '->out.put;
+                  tmpStack[tmpTop].vRegNo ->out.putint
+               #);
                (for i: tmpStack[tmpTop].vRegNo repeat
                   'store:'->com(#do i->out.putint #);
                   (if stacks.vTopKind = regKind then 
@@ -722,7 +763,7 @@ do true -> isArm;
                   (#do tmpStack[tmpTop].vRegNo ->out.putint;
                      ' rRegNo:'->out.puttext; tmpStack[tmpTop].rRegNo ->out.putint
                   #);
-                  (if vTmpOff > 0 then 
+                  (if vTmpOff > 0 then
                      (for i: tmpStack[tmpTop].vRegNo repeat
                         reg.getV -> r;
                         (r,regKind) -> stacks.vPush;
@@ -833,8 +874,8 @@ do true -> isArm;
                   'TMP:'->com
                      (#
                      do i -> out.putint; ' di:'->out.puttext; topInv.descInx->out.putint;
-                        ' vRno:' -> out.puttext; topInv.vRegNo -> out.putint;
-                        ' rRNo:' -> out.puttext; topInv.rRegNo -> out.putint;
+                        ' vRegNoo:' -> out.puttext; topInv.vRegNo -> out.putint;
+                        ' rRegNo:' -> out.puttext; topInv.rRegNo -> out.putint;
                         ' refBaseTmp:' -> out.puttext; topInv.refBaseTmp -> out.putint;
             #)for)#)
       #);
@@ -1052,6 +1093,9 @@ deAllocParameters:
          (if theOD.params[i]
          // 0 then 'freeV'->com; stacks.vPop -> reg.freeV
          // 1 then
+            (for theOD.parSize[i] repeat
+               'freeCV'->com; stacks.vPop -> reg.freeV
+            for)
          // 2 then 'freeR'->com; stacks.rPop -> reg.freeR
          // 3 then
          if);
@@ -1464,6 +1508,40 @@ deAllocParameters:
          descs.OD[state.thisDescInx].name[] -> mkEntryName -> ins.blLab;
          rtn
       #);
+   prepareValueArgs:
+      (* PRE: vStack:[r0,r1,r2,r3,r4,...] inArgs of enclosing OD for this valueObj and remaining inArgs
+       *      r0,r1,r2 are arguments of this valueObj
+       *      objSize = size of this valueObj - should be inArgSize
+       *      OBS! there may also be refs on rStack as arguments of enclosing OD
+       *      we may have refBase = x15 being origin of enclosing OD
+       * DO : move r0 -> x0, r1 -> x1, r2 -> x2
+       *      store r3, r4, ... in TMP-storage
+       * POST: x0,x1,x2 are inArgs of this valueObj, stack = [r3,r4,...] EMPTY?, busy: x0,x1,x2, x15?
+       *)
+     (# args:[16] @integer; objSize,top,r: @integer
+      enter objSize
+      do (if objSize > 0 then (* problem with vEq *)
+            stat;
+            (* move inArgs of this valueObj from vStack to args *)
+            (for i: objSize repeat (* not really objSize, but paramSize *)
+               stacks.vPop -> r -> args[top + 1 -> top];
+               (*r -> state.reg.freeV;*)
+            for);
+            state.stat;
+            'ReAlloc inArgs:'->com(#do (for i: top repeat args[i]->out.putint; ','->out.put for)#);
+            (if args[1] = 0 then 'prepareValueArgs:no reaAlloc nedeed'-> com if);
+            (for i: top repeat (* do we handle args[i] = (i - 1) ? *)
+               (if args[i] <> (i - 1) then
+                  reg.getV -> r;
+                  (r,args[i]) -> ins.movR;
+                  args[i] -> reg.freeV
+            if)for);
+            stat;
+            'stacks.empty:'->state.com(#do (if stacks.empty then 'T'->out.put else 'F'->out.put if)#);
+            (if not stacks.empty then tmp.storeArgsInTmp if);
+            objSize -> tmp.objSize;
+            stat
+      if)#);
    allocValueProxy:
       (* ValueProxy:
        *      0: VDT
@@ -1474,9 +1552,10 @@ deAllocParameters:
        *   3:40: offSet
        *   4:48: descNo
        *)
-      (# originR,holderR,valueOff,descNo,r: @integer; inValueObj: @boolean
+      (# originR,holderR,valueOff,descNo,proxyR,r: @integer; inValueObj: @boolean
       enter(originR,holderR,valueOff,descNo,inValueObj)
-      do (originR,reg.heapTop,24) -> ins.strD; 'store origin'->appCom;
+      do 'allocValueProxy'->com;
+         (originR,reg.heapTop,24) -> ins.strD; 'store origin'->appCom;
          reg.getV -> r;
          (if inValueObj then
             reg.getR -> holderR; 
@@ -1492,20 +1571,71 @@ deAllocParameters:
          (r,reg.heapTop,48) -> ins.strD; 'store descNo'->appCom;
          r -> reg.freeV;
          originR -> reg.freeR;
-         holderR -> reg.freeR
+         holderR -> reg.freeR;
       #);
    invokeVal:
-      (# descno,valueOff,objSize: @integer; inValueObj: @Boolean; N: ^Text
+      (# descno,valueOff,objSize,proxyR,r: @integer; inValueObj: @Boolean; N: ^Text
       enter(descno,valueOff,inValueObj)
       do objDescTables.ODtable[descNo].name[] -> mkEntryName -> N[];
-         objDescTables.ODtable[descNo].objSize -> objSize;
+         objDescTables.ODtable[descNo].objSize -> objSize; (* OBJSIZE *)
          'invokeVal'->com(#do
             N[]->out.puttext; ' objSize:'->out.puttext;  objSize->out.putint;
             (if inValueObj then ' inValueObj'->out.putText if)
          #);
-         (reg.refBase,reg.thisObj,valueOff,descNo,inValueObj) -> allocValueProxy; (* save holder here, not always thisObj *)
+         stat;
+         (* save holder here, not always thisObj *)
+         (reg.refBase,reg.thisObj,valueOff,descNo,inValueObj) -> allocValueProxy; (* -> proxyR; 
+         ( *stacks.rPop -> r -> reg.freeR; * )
+         (reg.thisObj,proxyR) -> ins.movR;
+         proxyR -> reg.freeR;*)
+         (* the allocation of the proxy happens in the value obj *)
+         stat;
+         (* rthisObj = proxy *)
          N[] -> ins.blLab;
          descNo -> state.deAllocParameters;
+         stat;
+         (if true then
+            'alloc rtnReg'->com;
+            reg.getR -> r;
+            (if r <> 15 then (r,15) -> ins.movR if);
+            r -> stacks.rPush; true -> reg.refRtnBusy; 
+            state.stat
+         if);
+      #);
+   invokeValAsArg:
+      (# descno,valueOff,objSize,proxyR,r: @integer; inValueObj: @Boolean; N: ^Text
+      enter(descno,valueOff,inValueObj)
+      do objDescTables.ODtable[descNo].name[] -> mkEntryName -> N[];
+         objDescTables.ODtable[descNo].objSize -> objSize; (* OBJSIZE *)
+         'invokeValAsArgs'->com(#do
+            N[]->out.puttext; ' objSize:'->out.puttext;  objSize->out.putint;
+            (if inValueObj then ' inValueObj'->out.putText if)
+         #);
+         (* save holder here, not always thisObj *)
+         (reg.refBase,reg.thisObj,valueOff,descNo,inValueObj) -> allocValueProxy; (* -> proxyR;
+         (reg.thisObj,proxyR) -> ins.movR;
+         proxyR -> reg.freeR;*)
+         stat;
+         N[] -> ins.blLab;
+         (if false then descNo -> state.deAllocParameters; if);
+         (* parameters have NOT been free'ed by prepareValueArgs
+          * but they are not on vStack
+          *)
+          (* OBS! invokeval may not always be an inArg - so no regfreeV in that case or? *)
+         stat;
+         (if false then
+            'alloc rtnReg'->com;
+            reg.getR -> r;
+            (if r <> 15 then (r,15) -> ins.movR if);
+            r -> stacks.rPush; true -> reg.refRtnBusy; 
+            state.stat
+         if);
+      #);
+   restoreValueArgs:
+      (# objSize: @integer
+      enter objSize
+      do (for i: objSize repeat (i - 1) -> reg.freeV for);
+         tmp.restoreArgsFromTmps;
       #);
    mkValueProxy:
       (# descNo,off,holderR,originR,proxyR: @integer; isValueObj,originIsValueObj: @Boolean
@@ -1513,7 +1643,7 @@ deAllocParameters:
       do stat;
          stacks.rPop -> originR;
          stacks.rPop -> holderR;
-         (originR,holderR,off,descNo,originIsValueObj) -> allocValueProxy;
+         (originR,holderR,off,descNo,originIsValueObj) -> allocValueProxy; (* -> proxyR -> stacks.rPush;*)
          stat;
          (if originIsValueObj then
             'mkValueProxy:originIsValueObj:'->missing
@@ -1521,11 +1651,13 @@ deAllocParameters:
           else
              
          if);
-         reg.getR -> proxyR;
-         stat;
-         (proxyR,reg.heapTop) -> ins.movR;
-         proxyR -> stacks.rPush;
-         (reg.heapTop,reg.heapTop,(3 + 3) *8) -> ins.addI;
+         (if true then
+            reg.getR -> proxyR;
+            stat;
+            (proxyR,reg.heapTop) -> ins.movR;
+            proxyR -> stacks.rPush;
+            (reg.heapTop,reg.heapTop,(3 + 4) * 8) -> ins.addI;
+         if);
          stat
       #);
    doInner:
@@ -1731,7 +1863,8 @@ do  (N[],descNo,originOff,originDescNo,isValueObj,out[]) -> descs.setCurrent;
    N[] -> state.thisName[];
    objDescTables.stringId[] -> state.mkODTentryNameX -> state.StringIdODT[];
    state.newVDT;
-   (N[],descNo,originOff) -> state.ODtemplates.add
+   (N[],descNo,originOff) -> state.ODtemplates.add;
+   state.tmp.init;
 #)
 ---setNoOfParams:doPart---
 do '\n\t\t; objSize:'->out.puttext; objSize -> out.putint;
@@ -1749,7 +1882,7 @@ do '\n\t\t; objSize:'->out.puttext; objSize -> out.putint;
 ---actions:descriptor---
 (# doLab: ^Text
 do state.reg.init; (* OBS! clear registers after possible parameter allocations - not OK *)
-   state.tmp.init; 
+   (if false then state.tmp.init; if);
    out.newline;
    '_'->doLab[];
    state.thisName[] -> state.mkODname -> doLab.append; '_DO' -> doLab.append;
@@ -2211,7 +2344,7 @@ do state.stacks.rPop -> srcR;
 #)
 ---prepareValueArgs:descriptor--
 (* called before invokeVal for a valueObj parameter; the setup is registers x0,x1,x2
- * where x1,x2 parameters, x3 = 0 or 1 ; may alos be x4,x5,x6 or any other indexcies
+ * where x1,x2 parameters, x3 = 0 or 1 ; may also be x4,x5,x6 or any other indexcies
  *   jmpZero x3, L1
  *   vassign
  *   jmp L2
@@ -2219,7 +2352,9 @@ do state.stacks.rPop -> srcR;
  *  L2: 
  *)
 (# args:[16] @integer; top,r: @integer
-do (if objSize > 0 then (* problem with vEq *)
+do objSize -> state.prepareValueArgs;
+   (if false then
+   (if objSize > 0 then (* problem with vEq *)
       state.stat;
       (for i: objSize repeat (* not really objSize, but paramSize *)
          state.stacks.vPop -> r -> args[top + 1 -> top];
@@ -2228,13 +2363,19 @@ do (if objSize > 0 then (* problem with vEq *)
       state.stat;
       (if true then
          'ReAlloc arg reg:'->state.com(#do (for i: top repeat args[i]->out.putint; ','->out.put for)#);
-          (for i: top repeat
+         (for i: top repeat
                (if args[i] <> (i - 1) then 
                    state.reg.getV -> r;
                    (r,args[i]) -> state.ins.movR;
                    args[i] -> state.reg.freeV
                if)
-          for)
+         for);
+         state.stat;
+         'stacks.valEmpty:'->state.com
+           (#do (if state.stacks.valEmpty then 'T'->out.put else 'F'->out.put if)#);
+         (if not state.stacks.valEmpty or not state.stacks.refEmpty then
+            state.tmp.storeArgsInTmp
+         if)
       else
       (if args[top] <> 0 then 
          'ReAlloc arg reg:'->state.com
@@ -2246,8 +2387,7 @@ do (if objSize > 0 then (* problem with vEq *)
          for);
       else
          (for i: objSize repeat (args[objSize - i + 1],state.regKind) -> state.stacks.vPush for)
-      if)if)
-   if)
+   if)if)if)if)
 #)
 ---vassign:descriptor---
 (# destR,vR: @integer; regs: [16] @integer; top: @integer
@@ -2270,13 +2410,13 @@ do (* op2 -> destOff; op1 -> size; op1 -> mode;
    (for i: size repeat
        state.stacks.vPop -> vR -> regs[top + 1 -> top];
        (vR,destR,off + size -i) -> state.ins.str;
-       (if not noFreeReg then vR -> state.reg.freeV 
-       if);
+       (if not noFreeReg then vR -> state.reg.freeV if);
    for);
    (if noFreeReg then 
       (for i: top repeat 
          (regs[top - i + 1],state.regKind) -> state.stacks.vPush
    for)if);
+   destR -> state.reg.freeR;
    state.stat
 #)
 ---vEq:descriptor---
@@ -2315,6 +2455,14 @@ do 1 -> defLab;
 ---invokeVal:descriptor---
 (#
 do (descno,valueOff,inValueObj) -> state.invokeVal
+#)
+---invokeValAsArg:descriptor---
+(#
+do (descno,valueOff,inValueObj) -> state.invokeValAsArg
+#)
+---restoreValueArgs:descriptor---
+(#
+do objSize -> state.restoreValueArgs
 #)
 ---invokev:descriptor---
 (* adrp    x0, VDT@PAGE
