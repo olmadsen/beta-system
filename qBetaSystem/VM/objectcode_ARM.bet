@@ -291,19 +291,12 @@ do true -> isArm;
          (* allocate object on heap - missing check for out-of-memory 
           * x29 points to next free area of heap
           *)
-         (if true then
-            (lr,reg.heapTop,lscInx) -> ins.strD;
-            (reg.thisObj,reg.heapTop,callerInx) -> ins.strD;
-            (mkODTentryName,reg.thisObj) -> ins.getAdr;
-            (reg.thisObj,reg.heapTop,ODTinx) -> ins.strD;
-         else
-            '\n\t str     lr, [x29, #0]' -> out.puttext;
-            '\n\t str     x28, [x29, #8]' -> out.puttext;
-            (mkODTentryName,28) -> ins.getAdr;
-            '\n\t str     x28, [x29, #16]' -> out.puttext;
-         if);
+         (lr,reg.heapTop,lscInx) -> ins.strD;
+         (reg.thisObj,reg.heapTop,callerInx) -> ins.strD;
+         (mkODTentryName,reg.thisObj) -> ins.getAdr;
+         (reg.thisObj,reg.heapTop,ODTinx) -> ins.strD;
          '\n\t mov     x28, x29' -> out.puttext; 
-         (if isValueObj then 3 -> objSize if);
+         (if isValueObj then 4 -> objSize if);
          '\n\t add     x29, x29, ' -> out.puttext; '#' -> out.puttext; (objSize + 1) * 8 + 24 -> out.putint;
       #);
    QallocIndexed:
@@ -549,6 +542,16 @@ do true -> isArm;
             exit v 
             #);
          vTopKind: (# k: @integer do (if vTop > 0 then vKind[vTop] -> k else 27 -> k if) exit k #);
+         swap:
+            (# inx,r1,r2,k1,k2: @integer
+            enter inx
+            do (if inx > 1 then
+                   'swap: inx > 1'->missing
+               else
+                  vTopKind -> k1; vPop -> r1; 
+                  vTopKind -> k2; vPop -> r2;
+                  (r1,k1) -> vPush; (r2,k2) -> vPush
+            if)#);
          rPush: 
             (# v: @integer
             enter v 
@@ -661,7 +664,7 @@ do true -> isArm;
       (#
       do reg.isRegEmpty -> value;
       #);
-   stat: (# do ''->com; stacks.stat; reg.stat #);
+   stat: (# msg: ^text enter msg[] do msg[]->com(#do stacks.stat; reg.stat #)#);
    reg: @RegisterHandler; stacks: @StackHandler;
    tmp: @
       (# init: (#do 'tmp.init:'->com; initInvStack #);
@@ -829,8 +832,8 @@ do true -> isArm;
          superFree:
             (# topInv: ^tmpRecord
             do (if (tmpTop = 0) or noDeAlloc then leave superFree if);
-               'tmp.superFree:'->com(#do tmpTop->out.putint #);
-               display;
+               (*'tmp.superFree:'->com(#do tmpTop->out.putint #);*)
+               (*display;*)
                tmpStack[tmpTop][] -> topInv[];
                inner superFree
             #);
@@ -1543,14 +1546,18 @@ deAllocParameters:
             stat
       if)#);
    allocValueProxy:
-      (* ValueProxy:
-       *      0: VDT
-       *      8: caller
-       *     16: rtn
+      (* PRE: originR,holderR - registers holding origin and holder
+       *      valueOff offset of valueObj in holder, descNo: of valueObj
+       *      inValueObj: valueObj is part of a valueObj, which is not the holder
+       * Allocate valueProxy:
+       *      0: VDT    -- not done here, must be supplied
+       *      8: caller -- not done here
+       *     16: rtn    -- not done here
        *   1:24: origin
        *   2:32: holder
        *   3:40: offSet
        *   4:48: descNo
+       *  POST: reg.heapTop = valueProxy, originR, holderR is free, stcks are empty
        *)
       (# originR,holderR,valueOff,descNo,proxyR,r: @integer; inValueObj: @boolean
       enter(originR,holderR,valueOff,descNo,inValueObj)
@@ -1571,10 +1578,12 @@ deAllocParameters:
          (r,reg.heapTop,48) -> ins.strD; 'store descNo'->appCom;
          r -> reg.freeV;
          originR -> reg.freeR;
-         holderR -> reg.freeR;
+         (if originR <> holderR then holderR -> reg.freeR if);
+         'allocValueProxy:END:'->stat;
       #);
+   holderObjReg: @integer; (* if > 0 then the holderObj else holder is thisObj *) 
    invokeVal:
-      (# descno,valueOff,objSize,proxyR,r: @integer; inValueObj: @Boolean; N: ^Text
+      (# descno,valueOff,objSize,proxyR,holderR, r: @integer; inValueObj: @Boolean; N,odt: ^Text
       enter(descno,valueOff,inValueObj)
       do objDescTables.ODtable[descNo].name[] -> mkEntryName -> N[];
          objDescTables.ODtable[descNo].objSize -> objSize; (* OBJSIZE *)
@@ -1583,14 +1592,27 @@ deAllocParameters:
             (if inValueObj then ' inValueObj'->out.putText if)
          #);
          stat;
-         (* save holder here, not always thisObj *)
-         (reg.refBase,reg.thisObj,valueOff,descNo,inValueObj) -> allocValueProxy; (* -> proxyR; 
-         ( *stacks.rPop -> r -> reg.freeR; * )
-         (reg.thisObj,proxyR) -> ins.movR;
-         proxyR -> reg.freeR;*)
-         (* the allocation of the proxy happens in the value obj *)
+         (* save holder here, not always thisObj
+          * In declarations, it is always thisObj
+          * In statement part it may be another object;
+          * A saveAndSetThis will then have been generated to save thisObj 
+          * and set thisObj to refer to the actual holder *)
+         (if holderObjReg > 0 then holderObjReg -> holderR else reg.thisObj -> holderR if);
+         (reg.refBase,holderR,valueOff,descNo,inValueObj) -> allocValueProxy;
+         (*holderR -> reg.freeR; -- done in allocValueProxy *)
+         (* proxy = heapTop 
+          * Add VDT of this valueObj
+          * allocation of the proxy - increment of heapTop, happens in the value obj
+          *)
+         (if false then
+         reg.getR -> r;
+         'ODT' -> odt[]; N[] -> odt.append;
+         (odt[],r) -> ins.getAdr;
+         (r,reg.heapTop,ODTinx) -> ins.strD;
+         r -> reg.freeR;
+         if);
          stat;
-         (* rthisObj = proxy *)
+         (* thisObj = caller of invokeVal *)
          N[] -> ins.blLab;
          descNo -> state.deAllocParameters;
          stat;
@@ -1612,16 +1634,10 @@ deAllocParameters:
             (if inValueObj then ' inValueObj'->out.putText if)
          #);
          (* save holder here, not always thisObj *)
-         (reg.refBase,reg.thisObj,valueOff,descNo,inValueObj) -> allocValueProxy; (* -> proxyR;
-         (reg.thisObj,proxyR) -> ins.movR;
-         proxyR -> reg.freeR;*)
+         (reg.refBase,reg.thisObj,valueOff,descNo,inValueObj) -> allocValueProxy;
+         (* proxy = heapTop *)
          stat;
          N[] -> ins.blLab;
-         (if false then descNo -> state.deAllocParameters; if);
-         (* parameters have NOT been free'ed by prepareValueArgs
-          * but they are not on vStack
-          *)
-          (* OBS! invokeval may not always be an inArg - so no regfreeV in that case or? *)
          stat;
          (if false then
             'alloc rtnReg'->com;
@@ -1638,26 +1654,40 @@ deAllocParameters:
          tmp.restoreArgsFromTmps;
       #);
    mkValueProxy:
-      (# descNo,off,holderR,originR,proxyR: @integer; isValueObj,originIsValueObj: @Boolean
-      enter (descNo,off,isValueObj,originIsValueObj)
+      (* PRE : descNo: valueObj, off: in holder, isValueObj?
+       *       originIsValueObj: valueObj in valueObj - but origin? Check inValueObj in other PTNs
+       *       rStack: [ ... holder,origin]
+       *   do:
+       * POST: regBase = proxyObj; rStack: [...,proxy]; heapTop: next free location in heap
+       *)
+      (# descNo,off,holderR,originR,proxyR,r: @integer; isValueObj,originIsValueObj: @Boolean; odt: ^text
+      enter(descNo,off,isValueObj,originIsValueObj)
       do stat;
          stacks.rPop -> originR;
          stacks.rPop -> holderR;
          (originR,holderR,off,descNo,originIsValueObj) -> allocValueProxy; (* -> proxyR -> stacks.rPush;*)
+         (* proxyObj = heapTop 
+          * Must add VDT for valueObj (descNo)
+          *)
+         
+         reg.getR -> r;
+         'ODT' -> odt[]; objDescTables.ODtable[descNo].name[] -> mkEntryName -> odt.append;
+         (odt[],r) -> ins.getAdr;
+         (r,reg.heapTop,ODTinx) -> ins.strD;
+         r -> reg.freeR;
+
          stat;
          (if originIsValueObj then
             'mkValueProxy:originIsValueObj:'->missing
-            (* probably allocValueProxy that should check originIsValueObj *)
+            (* probably allocValueProxy that should handle originIsValueObj *)
           else
              
          if);
-         (if true then
-            reg.getR -> proxyR;
-            stat;
-            (proxyR,reg.heapTop) -> ins.movR;
-            proxyR -> stacks.rPush;
-            (reg.heapTop,reg.heapTop,(3 + 4) * 8) -> ins.addI;
-         if);
+         reg.getR -> proxyR;
+         stat;
+         (proxyR,reg.heapTop) -> ins.movR;
+         proxyR -> stacks.rPush;
+         (reg.heapTop,reg.heapTop,(3 + 4) * 8) -> ins.addI;
          stat
       #);
    doInner:
@@ -2043,9 +2073,8 @@ do state.reg.getV -> r;
 #)
 ---pushFloatConst:descriptor---
 (# freg,r: @integer
-do 'pushFloatConst'->state.missing;
-    state.reg.getF -> fReg;
-    state.reg.getV -> r;
+do state.reg.getF -> fReg;
+   state.reg.getV -> r;
    (X,fReg,r) -> state.ins.pushFloat; 
    (fReg,r) -> state.ins.ldrFR;
    r -> state.reg.freeV;
@@ -2270,10 +2299,10 @@ do 'xrstoreg'->state.missing
 ---loadOrigin:descriptor---
 (* is apparently called before origin code is generated, i.e. no thisObj on rStack *)
 (# r1,r2: @integer
-do 'loadOrigin: ' -> state.com; state.stat;
+do 'loadOrigin: ' -> state.stat;
    (if (state.stacks.rTop > 0) then
          state.stacks.rStack[state.stacks.rTop]-> r1;
-         ' topRreg:' ->out.puttext; r1 -> out.putint;
+         'topRreg: ' -> state.com(#do r1 -> out.putint #);
          (if r1 = state.reg.thisObj then 
             state.stacks.rPop -> r1;
             state.reg.getR -> r2; 
@@ -2297,7 +2326,7 @@ do state.stacks.rdouble
 #)
 ---swap:descriptor---
 (#
-do 'swap'->state.missing
+do rn -> state.stacks.swap
 #)
 ---rswap:descriptor---
 (#
@@ -2523,26 +2552,36 @@ do state.stacks.vpop -> state.reg.freeV;
 do 'mkRindexed'->state.missing;
 #)
 ---saveAndSetThis:descriptor---
+(* rStack: [..., holder], thisObj invokes invokeVal after saveAndSetThis
+ * betaVM: thisStack.rPoP -> X[]; thisObj[] -> thisStack.rPush; X[] -> thisObj[]
+ * invokeVal assumes thisObj = holder, 
+ * we need to save current thisObj and set X on stack to thisObj - we need a tmp-storage for this
+ * perhaps we may save X in state? But a bit ugly 
+ *)
 (# r: @integer
-do (* thisStack.rPoP -> X[]; thisObj[] -> thisStack.rPush; X[] -> thisObj[]*)
-   state.stat;
-   (if false then
-   state.stacks.rPop -> r; (* the holder - should be used in invokeVal *)
-   state.reg.thisObj -> state.stacks.rPush;
-   (state.reg.thisObj,r) -> state.ins.movR;
-   r -> state.reg.freeR;
-   state.stat
+do (if true then
+      state.stacks.rPop -> r -> state.holderObjReg;
+      'save holderObjReg'->state.com(#do r -> out.putint #);
+      state.stat
+   else
+         state.stacks.rPop -> r; (* the holder - should be used in invokeVal *)
+         state.reg.thisObj -> state.stacks.rPush;
+         (state.reg.thisObj,r) -> state.ins.movR;
+         r -> state.reg.freeR;
+         state.stat
    if)
 #)
 ---restoreThis:descriptor---
 (# r: @integer
-do (* thisStack.rPop -> thisObj[]; *)
-   (if false then
-   state.stat;
-   state.stacks.rPop -> r;
-   (state.reg.thisObj,r) -> state.ins.movR;
-   r -> state.reg.freeR;
-   state.stat
+do (if true then
+      0 -> state.holderObjReg;
+      'restoreThis:clear holderObjReg:'->state.com(#do state.holderObjReg -> out.putint #);
+   else
+      state.stat;
+      state.stacks.rPop -> r;
+      (state.reg.thisObj,r) -> state.ins.movR;
+      r -> state.reg.freeR;
+      state.stat
    if)
 #)
 ---mkValueProxy:descriptor---
