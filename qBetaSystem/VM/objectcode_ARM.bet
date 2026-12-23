@@ -664,7 +664,7 @@ do true -> isArm;
       (#
       do reg.isRegEmpty -> value;
       #);
-   stat: (# msg: ^text enter msg[] do msg[]->com(#do stacks.stat; reg.stat #)#);
+   stat: (# msg: ^text enter msg[] do msg[]->com(#do stacks.stat; reg.stat #); inner stat #);
    reg: @RegisterHandler; stacks: @StackHandler;
    tmp: @
       (# init: (#do 'tmp.init:'->com; initInvStack #);
@@ -1521,26 +1521,28 @@ deAllocParameters:
        *      store r3, r4, ... in TMP-storage
        * POST: x0,x1,x2 are inArgs of this valueObj, stack = [r3,r4,...] EMPTY?, busy: x0,x1,x2, x15?
        *)
-     (# args:[16] @integer; objSize,top,r: @integer
+      (# args:[16] @integer; objSize,top,r: @integer
       enter objSize
       do (if objSize > 0 then (* problem with vEq *)
-            stat;
+            'prepareValueArgs'->stat;
             (* move inArgs of this valueObj from vStack to args *)
             (for i: objSize repeat (* not really objSize, but paramSize *)
                stacks.vPop -> r -> args[top + 1 -> top];
                (*r -> state.reg.freeV;*)
             for);
-            state.stat;
+            'prepareValueArgs:after:pop'->stat;
             'ReAlloc inArgs:'->com(#do (for i: top repeat args[i]->out.putint; ','->out.put for)#);
-            (if args[1] = 0 then 'prepareValueArgs:no reaAlloc nedeed'-> com if);
-            (for i: top repeat (* do we handle args[i] = (i - 1) ? *)
-               (if args[i] <> (i - 1) then
-                  reg.getV -> r;
-                  (r,args[i]) -> ins.movR;
-                  args[i] -> reg.freeV
-            if)for);
-            stat;
-            'stacks.empty:'->state.com(#do (if stacks.empty then 'T'->out.put else 'F'->out.put if)#);
+            (if args[1] = 0 then 
+               'prepareValueArgs:no reaAlloc nedeed'-> com
+            else
+               (for i: top repeat (* do we handle args[i] = (i - 1) ? *)
+                  (if args[i] <> (i - 1) then
+                     reg.getV -> r;
+                     (r,args[i]) -> ins.movR;
+                     args[i] -> reg.freeV
+            if)for)if);
+            'afterRealloc:'->stat
+               (#do 'stacks.empty:'->out.puttext; (if stacks.empty then 'T'->out.put else 'F'->out.put if)#);
             (if not stacks.empty then tmp.storeArgsInTmp if);
             objSize -> tmp.objSize;
             stat
@@ -2127,7 +2129,7 @@ do state.stacks.rPop -> rProxy;
    state.reg.getV -> inxR;
    (inxR,rProxy,2) -> state.ins.ldr; 
    (inxR,inxR,(3 + off) * 8) -> state.ins.addI;
-   state.reg.getV -> rVal;
+   (*state.reg.getV -> rVal;*)
    (inxR,holderR,inxR) -> state.ins.ldrR;
    (inxR,state.regKind) -> state.stacks.vPush;
    holderR -> state.reg.freeR; rProxy -> state.reg.freeR;
@@ -2380,43 +2382,8 @@ do state.stacks.rPop -> srcR;
  *  L1: invokeval
  *  L2: 
  *)
-(# args:[16] @integer; top,r: @integer
+(# 
 do objSize -> state.prepareValueArgs;
-   (if false then
-   (if objSize > 0 then (* problem with vEq *)
-      state.stat;
-      (for i: objSize repeat (* not really objSize, but paramSize *)
-         state.stacks.vPop -> r -> args[top + 1 -> top];
-         (*r -> state.reg.freeV;*)
-      for);
-      state.stat;
-      (if true then
-         'ReAlloc arg reg:'->state.com(#do (for i: top repeat args[i]->out.putint; ','->out.put for)#);
-         (for i: top repeat
-               (if args[i] <> (i - 1) then 
-                   state.reg.getV -> r;
-                   (r,args[i]) -> state.ins.movR;
-                   args[i] -> state.reg.freeV
-               if)
-         for);
-         state.stat;
-         'stacks.valEmpty:'->state.com
-           (#do (if state.stacks.valEmpty then 'T'->out.put else 'F'->out.put if)#);
-         (if not state.stacks.valEmpty or not state.stacks.refEmpty then
-            state.tmp.storeArgsInTmp
-         if)
-      else
-      (if args[top] <> 0 then 
-         'ReAlloc arg reg:'->state.com
-             (#do (for i: top repeat args[i] -> out.putint; ' ' -> out.put for)#);
-         (for i: top repeat 
-            (* Just a quick HACK - must be fixed *)
-            (i - 1,args[top - i + 1]) -> state.ins.movR; (*ReAlloc arg reg:3: 6 5 4 *)
-            (i - 1,state.regKind) -> state.stacks.vPush
-         for);
-      else
-         (for i: objSize repeat (args[objSize - i + 1],state.regKind) -> state.stacks.vPush for)
-   if)if)if)if)
 #)
 ---vassign:descriptor---
 (# destR,vR: @integer; regs: [16] @integer; top: @integer
