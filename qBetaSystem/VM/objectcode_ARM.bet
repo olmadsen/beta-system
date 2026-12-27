@@ -1020,18 +1020,20 @@ getNoOfParam:
 allocParameters:
    (* NOT sufficient for compound values - must need size *)
    (# theOD: ^objDescTables.ODentry;
-      vPar,rPar: [6] @integer; vParTop,rParTop: @integer;
+      vPar,vSuperL,rPar,rSuperL: [6] @integer; vParTop,rParTop: @integer;
       putV:
-         (# rn: @integer
-         enter rn
+         (# rn,l: @integer
+         enter(rn,l)
          do (if (vParTop + 1 -> vParTop) > vPar.range then vPar.range -> vPar.extend if);
-             rn -> vPar[vParTop]
+            l -> vSuperL[vParTop];
+            rn -> vPar[vParTop]
          #);
       putR:
-         (# rn: @integer
-         enter rn
+         (# rn,l: @integer
+         enter(rn,l)
          do (if (rParTop + 1 -> rParTop) > rPar.range then rPar.range -> rPar.extend if);
-             rn -> rPar[rParTop]
+            l -> rSuperL[rParTop];
+            rn -> rPar[rParTop]
          #);
       shuffle:
          (# n,v: @integer
@@ -1039,6 +1041,40 @@ allocParameters:
          do vPar[vParTop] -> v;
             (for i: n - 1 repeat vPar[vParTop - i] -> vPar[vParTop - i + 1] for);
             v -> vPar[vParTop - n + 1]
+         #);
+      reOrderStack:
+         (# stackIn,superL,stackOut: [0] @integer; top,ix,jx,n: @integer
+         enter(stackIn,superL,top)
+         do top -> stackOut.new; 
+            'ReAlloc:inArgs:stackIn:'
+               ->com(#do (for i: top repeat stackIn[i]->out.putint; '/'->out.put; superL[i]->out.putint; ','->out.put for)#);
+            1 -> ix; top -> jx;
+            nextSL:
+               (if ix <= top then
+                  1 -> n;
+                  thisPL:
+                  (if (ix < top) and (superL[ix] = superL[ix + 1]) then 
+                     ix + 1 -> ix; n + 1 -> n;
+                     restart thisPL
+                  if);
+                  (* ix = top or stackIn[ix] <> stackIn[ix + 1] *)
+                  'before:move:n:'
+                     ->com(#do n->out.putint; ' ix:'->out.puttext; ix->out.putint; ' jx:'->out.puttext; jx->out.putint #);
+                  (for i: n repeat 
+                     stackIn[ix - n + i] -> stackOut[jx - n + i];
+                  for);
+                  ix + 1 -> ix;
+                  jx - n -> jx;
+                 'ReAlloc:inArgs:stackOut:'->com(#do (for i: top repeat stackOut[i]->out.putint; ','->out.put for)#);
+                  restart nextSL
+               if)
+         exit stackOut
+         #);
+      reorderSuper:
+         (#
+         do 'reOrderSuper'->com;
+            (vPar,vSuperL,vParTop) -> reOrderStack -> vPar;
+            (rPar,rSuperL,rParTop) -> reOrderStack -> rPar;
          #);
       pushPar:
          (#
@@ -1063,17 +1099,17 @@ allocParameters:
       if);
       (objDescTables.ODtable[thisDescInx][]->theOD[]).asText -> out.puttext;
       
-      (if theOD.hasOrigin then reg.getR -> stacks.rPush if);
+      (if theOD.hasOrigin then reg.getR -> stacks.rPush if); (* OBS! Why not putR? *)
       (for i: theOD.pTop repeat 
          (if theOD.params[i]
-         // 0 then reg.getV -> putV; (*(reg.getV,regKind) -> stacks.vPush*)
+         // 0 then (reg.getV,theOD.superL[i]) -> putV; (*(reg.getV,regKind) -> stacks.vPush*)
          // 1 then
-            (for theOD.parSize[i] + 1 repeat reg.getV -> putV; (*(reg.getV,regKind) -> stacks.vPush*) for);
+            (for theOD.parSize[i] + 1 repeat (reg.getV,theOD.superL[i])  -> putV; (*(reg.getV,regKind) -> stacks.vPush*) for);
             theOD.parSize[i] + 1 -> shuffle
-         // 2 then reg.getR -> putR (*stacks.rPush;*)
+         // 2 then (reg.getR,theOD.superL[i])  -> putR (*stacks.rPush;*)
          // 3 then
       if)for);
-      (if false and theOD.hasOrigin then reg.getR -> stacks.rPush if);
+      reOrderSuper;;
       pushPar;
       stat
    #);
@@ -1518,16 +1554,41 @@ deAllocParameters:
        *      store r3, r4, ... in TMP-storage
        * POST: x0,x1,x2 are inArgs of this valueObj, stack = [r3,r4,...] EMPTY?, busy: x0,x1,x2, x15?
        *)
-      (# args:[16] @integer; objSize,top,r: @integer
+      (# args,argsT:[16] @integer; objSize,top,r,ix,jx,n: @integer
       enter objSize
       do (if objSize > 0 then (* problem with vEq *)
             'prepareValueArgs'->stat;
             (* move inArgs of this valueObj from vStack to args *)
-            (for i: objSize repeat (* not really objSize, but paramSize *)
-               stacks.vPop -> r -> args[top + 1 -> top];
+            (for i: objSize repeat (* not really objSize, but paramSize; do we have boolean-tag for valPar? *)
+               (if false then
+                  stacks.vPop -> r -> argsT[top + 1 -> top];
+               else
+                  stacks.vPop -> r -> args[top + 1 -> top];
+               if)
                (*r -> state.reg.freeV;*)
             for);
             'prepareValueArgs:after:pop'->stat;
+            (if false then
+               'ReAlloc:inArgs:argsT:'->com(#do (for i: top repeat argsT[i]->out.putint; ','->out.put for)#);
+               1 -> ix; top -> jx;
+               nextSL:
+               (if ix < top then
+                  1 -> n;
+                  thisPL:
+                  (if (ix < top) and (argsT[ix] = argsT[ix + 1]) then 
+                     ix + 1 -> ix; n + 1 -> n;
+                     restart thisPL
+                  if);
+                  (* ix = top or argsT[ix] <> argsT[ix + 1] *)
+                  (for i: n repeat 
+                     argsT[ix - n + i] -> args[jx - n + i];
+                  for);
+                  ix + 1 -> ix;
+                  jx - n -> jx;
+                 'ReAlloc:inArgs:args:'->com(#do (for i: top repeat args[i]->out.putint; ','->out.put for)#);
+                  restart nextSL
+               if)
+            if);
             'ReAlloc inArgs:'->com(#do (for i: top repeat args[i]->out.putint; ','->out.put for)#);
             (if args[1] = 0 then 
                'prepareValueArgs:no reaAlloc nedeed'-> com
@@ -2388,11 +2449,15 @@ do (* op2 -> destOff; op1 -> size; op1 -> mode;
       'vassign:mode=1:'->state.missing
    if);
    (for i: size repeat
-       state.stacks.vPop -> vR -> regs[top + 1 -> top];
-       (vR,destR,off + size -i) -> state.ins.str;
-       (if not noFreeReg then vR -> state.reg.freeV if);
+      state.stacks.vPop -> vR -> regs[top + 1 -> top];
+      (if isCvalObjArg then
+         (vR,destR,off + i - 1) -> state.ins.str;
+      else
+        (vR,destR,off + size - i) -> state.ins.str;
+      if);
+      (if not isCvalObjArg then vR -> state.reg.freeV if);
    for);
-   (if noFreeReg then 
+   (if isCvalObjArg then 
       (for i: top repeat 
          (regs[top - i + 1],state.regKind) -> state.stacks.vPush
    for)if);
