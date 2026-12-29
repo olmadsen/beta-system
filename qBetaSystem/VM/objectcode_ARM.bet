@@ -19,7 +19,7 @@ do true -> isArm;
       #);
    appCom:
       (# S: ^text
-      enter S[] do ' ; ' -> out.puttext; S[]-> out.puttext
+      enter S[] do ' ; ' -> out.puttext; S[]-> out.puttext; inner appCom
       #);
    missing:
       (# msg: ^Text
@@ -48,7 +48,7 @@ do true -> isArm;
       (# cr: @ integer
       do '\n.globl _qAllocIndexed' -> out.puttext;
          '\n_qAllocIndexed:' -> out.puttext; 
-         (for i: 3 repeat reg.getV for); (* alloc x0,x1,x2 *)
+         (*(for i: 3 repeat reg.getV for); --alloc x0,x1,x2  -- probaby no effect here, since a routine *)
          (x2,x29,arrayStrucSize * 8) -> ins.strD; (* store size *)
          (x0,x29,(arrayStrucSize - 1) * 8) -> ins.strD; (* store range *)
 
@@ -56,7 +56,6 @@ do true -> isArm;
          (x0,x0,arrayStrucSize + 8) -> ins.addI; (* 8 should be 1 for ODT field, arrayStrucSize + range -> range *)
          8 -> pushConst; stacks.vPop -> cr;
          (x0,x0,cr) -> ins.mulR;   (* range * 8 -> range *)
-         
 
          (reg.refBase,x29) -> ins.movR; (* return start in refBase *)
          (29,29,x0) -> ins.addR;   (* allocate array *)
@@ -86,16 +85,17 @@ do true -> isArm;
          '\n.text' -> out.puttext;
          1 -> state.tmp.store; (*OBS! we use Object.descNo = 1 *)
          (x0,Sx.length) -> ins.movI;
-         (x2,1) -> ins.movI;   (* x2 is not alloacted here *)
+         (x2,1) -> ins.movI;   (* x2 is not allocated here *)
          '_qAllocIndexed' -> ins.blLab;
-         stat;
+         stat; (* nog regs allocated, empty stacks *)
          reg.getV -> r;
          (r,Sx.length) -> ins.movI;
          reg.getR -> dst;
          (if dst <> reg.refBase then
-            '\n; ERROR: qAllocTextObj: dst no refBase' -> out.puttext
+            '\n; ERROR: qAllocTextObj: dst not refBase' -> out.puttext
          if);
          (r,reg.refBase, (arrayStrucSize - 1) * 8) -> ins.strD; (* also done in qAllocIndexed *)
+         'store size'->appCom;
          r -> reg.freeV;
          reg.getR -> r;
          (stringIdODT[],r) -> ins.getAdr;
@@ -107,17 +107,16 @@ do true -> isArm;
          for);
          true -> tmp.noDeAlloc; 
          reg.refBase -> reg.freeR;
-         false -> tmp.noDealloc;
          tmp.restoreFromTmp;
+         false -> tmp.noDealloc;
          reg.getR -> r;
          'Get rReg for moving x15 = new StringObj -> x'->com(# do r -> out.putint; #);
          stat;
          (r,reg.refBase) -> ins.movR;
          r -> stacks.rPush;
          (if restoreOrigin then tmp.restoreOrigin; if);
-         'end:gen_qAllocTextObj'->com;
          tmp.display;
-         stat
+         'END:gen_qAllocTextObj'->com(#do stat #);
       #);
    asString:
       (# r,range,rangeR,sourceR,eR,inxR,cR: @integer; loopStart,loopEnd: ^Text
@@ -810,39 +809,46 @@ do true -> isArm;
             #);
          superAdd:
             (# topInv: ^tmpRecord
-            do (if (tmpTop = 0) or noDealloc then leave superAdd if);
-               'tmp.superAdd:'->com(#do tmpTop->out.putint #);
-               display;
+            do 'tmp.add:'->com(#do tmpTop->out.putint;
+                  (if noDealloc then ' noDealloc '->out.puttext if)
+               #);
+               (if (tmpTop = 0) or noDealloc then leave superAdd if);
                tmpStack[tmpTop][] -> topInv[];
-               inner superAdd
+               inner superAdd;
+               display;
             #);
          addV: superAdd
             (# r: @integer
             enter r
-            do topInv.vRegNo + 1 -> topInv.vRegNo;
+            do 'vReg:'->appCom(#do r -> out.putint #);
+               topInv.vRegNo + 1 -> topInv.vRegNo;
             #);
          addR: superAdd
             (# r: @integer
             enter r
-            do topInv.rRegNo + 1 -> topInv.rRegNo;
+            do 'rReg:'->appCom(#do topInv.rRegNo -> out.putint #); topInv.rRegNo + 1 -> topInv.rRegNo;
             #); 
          superFree:
             (# topInv: ^tmpRecord
-            do (if (tmpTop = 0) or noDeAlloc then leave superFree if);
-               (*'tmp.superFree:'->com(#do tmpTop->out.putint #);*)
-               (*display;*)
+            do 'tmp.free'->com(#do tmpTop->out.putint; 
+                  (if noDealloc then ' noDealloc '->out.puttext if)
+               #);
+               (if (tmpTop = 0) or noDeAlloc then leave superFree if);
                tmpStack[tmpTop][] -> topInv[];
-               inner superFree
+               inner superFree;
+               display
             #);
          freeV: superFree
             (# r: @integer
             enter r
-            do topInv.vRegNo - 1 -> topInv.vRegNo;
+            do 'vReg:'->appCom(#do r -> out.putint #);
+               topInv.vRegNo - 1 -> topInv.vRegNo;
             #);
          freeR: superFree
             (# r: @integer
             enter r
-            do topInv.rRegNo - 1 -> topInv.rRegNo;
+            do 'rReg:'->appCom(#do r -> out.putint #);
+               topInv.rRegNo - 1 -> topInv.rRegNo;
             #);
          newTmpRecord:
             (# di: @integer
@@ -1988,7 +1994,8 @@ do state.reg.init; (* OBS! clear registers after possible parameter allocations 
 #)
 ---initStmt:descriptor---
 (#
-do state.isRegEmpty;  state.stat; state.tmp.init; state.tmp.display
+do state.isRegEmpty;  state.stat; state.reg.init; 
+   state.stat; state.tmp.init; state.tmp.display
 #)
 ---mvStack:descriptor---
 (# #)
