@@ -580,6 +580,12 @@ do true -> isArm;
                   rPop -> r1; rPop -> r2;
                   r1 -> rPush; r2 -> rPush
             if)#);
+         inxRget:
+            (# inx,r: @integer
+            enter inx
+            do rStack[rTop - inx] -> r
+            exit r
+            #);
          rShiftUp:
             (# inx,obj: @integer;
             enter inx
@@ -797,7 +803,8 @@ do true -> isArm;
                      (if tmpTop > 0 then tmpStack[tmpTop].refBaseTmp -> out.putint if)
                   #); 
                (if (tmpTop > 0) and (tmpStack[tmpTop].refBaseTmp > 0) then
-                  (reg.refBase,reg.thisObj,tmpStack[tmpTop].refBaseTmp) -> ins.ldr
+                  (reg.refBase,reg.thisObj,tmpStack[tmpTop].refBaseTmp) -> ins.ldr;
+                  0 -> tmpStack[tmpTop].refBaseTmp; (* is this necessary - do we know if tmpTop is decremented? *)
             if)#);
          tmpStack: [10] ^tmpRecord; tmpTop: @integer;
          noDeAlloc: @Boolean;
@@ -1495,17 +1502,16 @@ deAllocParameters:
       #);
    doInvoke:
       (# descNo,staticOff,r: @integer; useRtnVal,isInner: @boolean
-      do (* vStack: x0,x1,x2;  rStack r1,r2, where r1 is origin *)
-         state.stat; state.tmp.display;
+      do (* vStack: x0,x1,x2,...;  rStack: x15,x16,... where x15 is origin *)
+         'doInvoke'->stat; tmp.display;
          (if staticOff > 0 then
-            'staticOff:'->com(#do staticOff->out.putint #);
-            (reg.heapTop,reg.thisObj,staticOff) -> ins.str
+            (reg.heapTop,reg.thisObj,staticOff) -> ins.str;
+            'staticOff:'->appCom(#do staticOff->out.putint #);
          if);
          INNER doInvoke;
-         state.stat;
+         stat;
          (if isInner then 'isInner'-> out.puttext if);
          (if not isInner then descNo -> state.deAllocParameters if); (* and restoreTmp *)
-         'END:invoke'->com; 
          tmp.display;
          (* x15 refer to the callee after it has returned
           * we use x15 to fetch possible return value(s) later
@@ -1513,17 +1519,15 @@ deAllocParameters:
           *)
          (if true or useRtnVal then
             reg.getR -> r;
-            'invoke:push: x15 to: x'->com(#do r->out.putint #);
-            (if r <> 15 then (r,15) -> ins.movR if);
+            (if r <> 15 then (r,15) -> ins.movR; 'mv x15:to:x'->appCom(#do r->out.putint #) if);
             r -> stacks.rPush; true -> reg.refRtnBusy; 
-            state.stat
          if);
+         'END:doInvoke'->stat; 
       #);
    invoke: doInvoke
       (# N: ^Text
       enter(N[],descNo,staticOff,useRtnVal)
-      do (* vStack: x0,x1,x2;  rStack r1,r2, where r1 is origin *)
-         N[] -> mkEntryName -> ins.blLab;
+      do N[] -> mkEntryName -> ins.blLab;
       #); 
    invokev: doInvoke
       (# r,dinx,r2: @integer; L: ^Text
@@ -1537,7 +1541,8 @@ deAllocParameters:
              (r2,0) -> ins.cmpI;
              L[] -> ins.bEqZero;
              (if r <> reg.thisObj then (reg.thisObj,r) -> ins.movI if)
-         else
+         else (* probably no rPush here, since on stack;
+               * especially if there is refArgs; see invokeV below *)
             r -> stacks.rPush; (* origin of callee - if inner, no origin *)
             r -> reg.freeR;
          if);
@@ -1780,10 +1785,9 @@ deAllocParameters:
          r2 -> state.ins.blR;
          callee -> reg.freeR;
          lab[] -> state.labs.def; 
-         'rtnInner:here:'->com;
-         stat;
+         'rtnInner:here:'->stat;
          (if useRtnVal then 
-              (* if inner retursn value, value in x0 ; if ref in x15 - CHECK *)
+              (* if inner returns value, value in x0 ; if ref in x15 - CHECK *)
               reg.getV -> r2;
               (r2,regKind) -> stacks.vPush;
               state
@@ -1994,7 +1998,7 @@ do state.reg.init; (* OBS! clear registers after possible parameter allocations 
 #)
 ---initStmt:descriptor---
 (#
-do state.isRegEmpty;  state.stat; state.reg.init; 
+do state.isRegEmpty;  state.stat; state.stacks.init; state.reg.init; 
    state.stat; state.tmp.init; state.tmp.display
 #)
 ---mvStack:descriptor---
@@ -2105,7 +2109,7 @@ do '\n\t b '->out.puttext; lab -> state.emitLab; out.newline;
 do state.stat;
    state.stacks.vPop -> r;
    '\n\t cbz ' -> out.puttext; r -> state.reg.print; ',' -> out.put; Flab -> state.emitLab;
-   r -> state.reg.freeV
+   r -> state.reg.freeV;
 #)
 ---jmpTrue:descriptor---
 (#
@@ -2138,7 +2142,7 @@ do state.reg.getF -> fReg;
 #)
 ---pushNone:descriptor---
 (# r: @integer
-do (*0 -> pushConst - none is not a value *)
+do (*0 -> pushConst - none is not a value but a ref *)
    state.reg.getR -> r;
    (r,0) -> state.ins.movI;
    r -> state.stacks.rPush
@@ -2472,12 +2476,70 @@ do (* op2 -> destOff; op1 -> size; op1 -> mode;
    state.stat
 #)
 ---vEq:descriptor---
-(#
-do 'vEq'->state.missing
+(* compare:
+      (# R: [10]@ integer; operator,size, mode, di,off:  @integer; Lobj: ^ObjDesc.template; B: @integer
+      enter(operator,off,size)
+      do thisStack.vPop -> mode; (* NO * )
+         (for i: size repeat 
+            thisStack.vpop -> R[size - i + 1]
+         for);
+         thisStack.rPop -> Lobj[];
+         1 -> B;
+         L: (if operator// prim.vEQ_prim  then
+               (for i: size repeat
+                  (if Lobj.fields[off + (i - 1)] <> R[i] then
+                     0 -> B;
+                     leave L
+               if)for)
+            else
+               '\n!!!! The relational operator '->puttext; operator -> putint; 
+               ' is not implemented'->putline;
+            if);
+         B -> thisStack.vPush;
+      #);
+*)
+(# eqR,B,mode,leftV,leftR: @integer; rightV: [10]@ integer; setZero,vEqEnd: ^Text
+do 'vEq'->state.missing;
+   (* 'veq' -> exe; op1 -> operator; op2 -> off; op1 -> size; (operator,off,size) -> compare *)
+   state.stat;
+   state.stacks.vPop -> mode -> state.reg.freeV; (* not used *)
+   (for i: size repeat 
+      state.stacks.vPop -> rightV[size - i + 1] (* can there be constants here or is it always registers? *)
+   for);
+   state.stacks.rPop -> leftR; 
+   state.labs.newL -> setZero[];
+   state.labs.newL -> vEqEnd[];
+   state.reg.getV -> eqR; (* result of vEq *)
+   (eqR,1) -> state.ins.movI;
+   state.reg.getV -> leftV;
+   (for i: size repeat
+      (leftV,leftR,off + (i - 1)) -> state.ins.ldr;
+      (* (if leftV <> rightV[i] then
+       *     B := 0;
+       *     jmp L
+       * if)
+       * L:
+       *)
+      (leftV,rightV[i]) -> state.ins.cmp;
+      rightV[i] -> state.reg.freeV;
+      ('ne',setZero[]) -> state.ins.blCond
+   for);
+   vEqEnd[] -> state.ins.blLab;
+   setZero[] -> state.labs.def;
+   (eqR,0) -> state.ins.movI;
+   vEqEnd[] -> state.labs.def;
+   leftV -> state.reg.freeV;
+   leftR -> state.reg.freeR;
+   (eqR,state.regKind) -> state.stacks.vpush;
+   'end vEQ:'->state.stat
 #)
 ---initInvocation:descriptor---
 (* if this invocation is in a parameter-list, 
- * store the preceeding parmeters in the tmp-area
+ * store the preceeding parmeters in the tmp-area;
+ * but what is the condition for being in a parameter-list?
+ * Apparently tmpTop > 0 and (vTmpTop > 0 or rTmpTop > 0)
+ * tmpTop = 1 => at outer level, not in parameter-list
+ * tmpTop > 1 => in a parameter-list
  *)
 (#
 do 'INIT_INVOCATION: ' -> state.com; di -> out.putint;
@@ -2523,7 +2585,13 @@ do objSize -> state.restoreValueArgs
  *)
 (# r: @integer
 do state.stat;
-   state.stacks.rPop -> r;
+   (if noOfRefArgs > 0 then 
+      noOfRefArgs -> state.stacks.inxRget -> r; (* perhaps we should always do this *)
+      'noOfRefArgs:inxRget:'->state.com(#do r -> out.putint #)
+   else
+      state.stacks.rPop -> r;
+   if);
+   (* invokev frees r; also done when freeing prrameters - elim invokev.freeR *)
    (descNo,r,dinx,false,useRtnVal) -> state.invokev;
 #)
 
